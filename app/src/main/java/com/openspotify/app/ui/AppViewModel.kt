@@ -1,0 +1,912 @@
+package com.openspotify.app.ui
+
+import android.app.Application
+import android.content.Context
+import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.openspotify.app.OpenSpotifyApp
+import com.openspotify.app.data.db.DownloadedTrackEntity
+import com.openspotify.app.data.db.FavoriteTrackEntity
+import com.openspotify.app.data.db.PlaylistEntity
+import com.openspotify.app.data.db.PlaylistSummary
+import com.openspotify.app.data.db.PlaylistTrackEntity
+import com.openspotify.app.data.db.SearchHistoryEntity
+import com.openspotify.app.data.download.DownloadManager
+import com.openspotify.app.data.download.DownloadQueueManager
+import com.openspotify.app.data.lyrics.LyricsRepository
+import com.openspotify.app.data.metadata.MetadataEnricher
+import com.openspotify.app.data.model.DataSaverMode
+import com.openspotify.app.data.model.DownloadNetworkMode
+import com.openspotify.app.data.model.DownloadQuality
+import com.openspotify.app.data.model.DownloadQueueItem
+import com.openspotify.app.data.model.DuplicateChoice
+import com.openspotify.app.data.model.LyricLine
+import com.openspotify.app.data.model.RecommendationScope
+import com.openspotify.app.data.model.SearchCollection
+import com.openspotify.app.data.model.SearchItem
+import com.openspotify.app.data.model.StreamingQuality
+import com.openspotify.app.data.model.Track
+import com.openspotify.app.data.search.InnertubeSearchProvider
+import com.openspotify.app.data.search.SearchProvider
+import com.openspotify.app.player.PlayerController
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import java.io.File
+import java.util.UUID
+
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+    data class LibraryGroup(
+        val name: String,
+        val artwork: String?,
+        val tracks: List<DownloadedTrackEntity>
+    )
+
+    data class DuplicatePrompt(
+        val label: String,
+        val tracks: List<Track>,
+        val titles: List<String>
+    )
+
+    data class LyricsUiState(
+        val lines: List<LyricLine> = emptyList(),
+        val loading: Boolean = false,
+        val timed: Boolean = false,
+        val message: String = ""
+    )
+
+    private val prefs: SharedPreferences = app.getSharedPreferences("player_prefs", Context.MODE_PRIVATE)
+    private val db = (app as OpenSpotifyApp).database
+    private val dao = db.downloadedTrackDao()
+    private val historyDao = db.searchHistoryDao()
+    private val favoriteDao = db.favoriteTrackDao()
+    private val playlistDao = db.playlistDao()
+    private val searchProvider: SearchProvider = InnertubeSearchProvider()
+    private val downloads = DownloadManager(app.applicationContext)
+    private val metadata = MetadataEnricher()
+    private val lyricsRepo = LyricsRepository()
+
+    private val _query = MutableStateFlow("")
+    val query: StateFlow<String> = _query
+    private val _items = MutableStateFlow<List<SearchItem>>(emptyList())
+    val items: StateFlow<List<SearchItem>> = _items
+    private val _selected = MutableStateFlow<Set<String>>(emptySet())
+    val selected: StateFlow<Set<String>> = _selected
+    private val _loading = MutableStateFlow(false)
+    val loading: StateFlow<Boolean> = _loading
+    private val _message = MutableStateFlow("")
+    val message: StateFlow<String> = _message
+    private val _messageIsError = MutableStateFlow(false)
+    val messageIsError: StateFlow<Boolean> = _messageIsError
+    private val _showSettings = MutableStateFlow(false)
+    val showSettings: StateFlow<Boolean> = _showSettings
+    private val _openCollection = MutableStateFlow<SearchCollection?>(null)
+    val openCollection: StateFlow<SearchCollection?> = _openCollection
+    private val _collectionTracks = MutableStateFlow<List<Track>>(emptyList())
+    val collectionTracks: StateFlow<List<Track>> = _collectionTracks
+    private val _duplicatePrompt = MutableStateFlow<DuplicatePrompt?>(null)
+    val duplicatePrompt: StateFlow<DuplicatePrompt?> = _duplicatePrompt
+    private val _lyrics = MutableStateFlow(LyricsUiState())
+    val lyrics: StateFlow<LyricsUiState> = _lyrics
+    private val _selectedLibrary = MutableStateFlow<Set<String>>(emptySet())
+    val selectedLibrary: StateFlow<Set<String>> = _selectedLibrary
+    private val _searchFocusRequests = MutableStateFlow(0)
+    val searchFocusRequests: StateFlow<Int> = _searchFocusRequests
+
+    private val _downloadQuality = MutableStateFlow(
+        runCatching { DownloadQuality.valueOf(prefs.getString(KEY_DOWNLOAD_QUALITY, DownloadQuality.HIGH.name) ?: DownloadQuality.HIGH.name) }
+            .getOrDefault(DownloadQuality.HIGH)
+    )
+    val downloadQuality: StateFlow<DownloadQuality> = _downloadQuality
+    private val _streamingQuality = MutableStateFlow(
+        runCatching { StreamingQuality.valueOf(prefs.getString(KEY_STREAMING_QUALITY, StreamingQuality.HIGH.name) ?: StreamingQuality.HIGH.name) }
+            .getOrDefault(StreamingQuality.HIGH)
+    )
+    val streamingQuality: StateFlow<StreamingQuality> = _streamingQuality
+    private val _dataSaverMode = MutableStateFlow(
+        runCatching { DataSaverMode.valueOf(prefs.getString(KEY_DATA_SAVER_MODE, DataSaverMode.MOBILE_DATA.name) ?: DataSaverMode.MOBILE_DATA.name) }
+            .getOrDefault(DataSaverMode.MOBILE_DATA)
+    )
+    val dataSaverMode: StateFlow<DataSaverMode> = _dataSaverMode
+    private val _downloadNetworkMode = MutableStateFlow(
+        runCatching { DownloadNetworkMode.valueOf(prefs.getString(KEY_DOWNLOAD_NETWORK_MODE, DownloadNetworkMode.WIFI_OR_MOBILE.name) ?: DownloadNetworkMode.WIFI_OR_MOBILE.name) }
+            .getOrDefault(DownloadNetworkMode.WIFI_OR_MOBILE)
+    )
+    val downloadNetworkMode: StateFlow<DownloadNetworkMode> = _downloadNetworkMode
+    private val _duplicateChoice = MutableStateFlow(
+        runCatching { DuplicateChoice.valueOf(prefs.getString(KEY_DUPLICATE_CHOICE, DuplicateChoice.ASK.name) ?: DuplicateChoice.ASK.name) }
+            .getOrDefault(DuplicateChoice.ASK)
+    )
+    val duplicateChoice: StateFlow<DuplicateChoice> = _duplicateChoice
+    private val _offlineOnly = MutableStateFlow(prefs.getBoolean(KEY_OFFLINE_ONLY, false))
+    val offlineOnly: StateFlow<Boolean> = _offlineOnly
+
+    val library: Flow<List<DownloadedTrackEntity>> = dao.all()
+    val recentlyPlayed: Flow<List<DownloadedTrackEntity>> = dao.recentlyPlayed()
+    val favoriteTracks: Flow<List<FavoriteTrackEntity>> = favoriteDao.all()
+    val favoriteIds: Flow<Set<String>> = favoriteDao.ids().map { it.toSet() }
+    val playlists: Flow<List<PlaylistSummary>> = playlistDao.playlists()
+    val recentSearches: Flow<List<SearchHistoryEntity>> = historyDao.recent(8)
+    val downloadQueue: StateFlow<List<DownloadQueueItem>> = DownloadQueueManager.queue
+
+    val artists: Flow<List<LibraryGroup>> = library.map { list ->
+        list.groupBy { it.artist.ifBlank { "Unknown artist" } }
+            .map { (name, tracks) -> LibraryGroup(name, tracks.firstOrNull()?.thumbnailUrl, tracks.sortedByDescending { it.addedAt }) }
+            .sortedBy { it.name.lowercase() }
+    }
+    val albums: Flow<List<LibraryGroup>> = library.map { list ->
+        list.groupBy { it.album.ifBlank { "Unknown album" } }
+            .map { (name, tracks) -> LibraryGroup(name, tracks.firstOrNull()?.thumbnailUrl, tracks.sortedByDescending { it.addedAt }) }
+            .sortedBy { it.name.lowercase() }
+    }
+    val genres: Flow<List<LibraryGroup>> = library.map { list ->
+        list.groupBy { it.genre.ifBlank { "Uncategorized" } }
+            .map { (name, tracks) -> LibraryGroup(name, tracks.firstOrNull()?.thumbnailUrl, tracks.sortedByDescending { it.addedAt }) }
+            .sortedBy { it.name.lowercase() }
+    }
+
+    private var searchJob: Job? = null
+    private var autoSearchJob: Job? = null
+    private var lastAutoSearchedQuery = ""
+    private val searchCache = LinkedHashMap<String, Pair<Long, List<SearchItem>>>()
+
+    // Shuffle state that prevents repeats until the selected collection is exhausted.
+    private val shufflePlayed = mutableSetOf<String>()
+    private var shuffleQueueId = ""
+
+    init {
+        PlayerController.onTrackPlayed = { track ->
+            viewModelScope.launch(Dispatchers.IO) { dao.markPlayed(track.id) }
+        }
+        PlayerController.onNextRequested = { track -> viewModelScope.launch { playSmartNext(track) } }
+    }
+
+    // ---------------- Settings / search state ----------------
+
+    fun setQuery(value: String) { _query.value = value }
+    fun setShowSettings(show: Boolean) { _showSettings.value = show }
+    fun requestSearchFocus() { _searchFocusRequests.value = _searchFocusRequests.value + 1 }
+    fun setOfflineOnly(enabled: Boolean) {
+        _offlineOnly.value = enabled
+        prefs.edit().putBoolean(KEY_OFFLINE_ONLY, enabled).apply()
+        if (enabled) {
+            searchJob?.cancel()
+            autoSearchJob?.cancel()
+            _items.value = emptyList()
+            _messageIsError.value = false
+            _message.value = "Offline only is on. Search online is unavailable."
+        } else {
+            _messageIsError.value = false
+            _message.value = "Online streaming enabled"
+        }
+    }
+
+    fun setDownloadQuality(quality: DownloadQuality) {
+        _downloadQuality.value = quality
+        prefs.edit().putString(KEY_DOWNLOAD_QUALITY, quality.name).apply()
+    }
+
+    fun setStreamingQuality(quality: StreamingQuality) {
+        _streamingQuality.value = quality
+        prefs.edit().putString(KEY_STREAMING_QUALITY, quality.name).apply()
+    }
+
+    fun setDataSaverMode(mode: DataSaverMode) {
+        _dataSaverMode.value = mode
+        prefs.edit().putString(KEY_DATA_SAVER_MODE, mode.name).apply()
+    }
+
+    fun setDownloadNetworkMode(mode: DownloadNetworkMode) {
+        _downloadNetworkMode.value = mode
+        prefs.edit().putString(KEY_DOWNLOAD_NETWORK_MODE, mode.name).apply()
+    }
+
+    fun isDataSaverActive(): Boolean {
+        val mode = _dataSaverMode.value
+        if (mode == DataSaverMode.OFF) return false
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        val onWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        val onMobile = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+        return when (mode) {
+            DataSaverMode.BOTH -> true
+            DataSaverMode.MOBILE_DATA -> onMobile
+            DataSaverMode.WIFI_ONLY -> onWifi
+            DataSaverMode.OFF -> false
+        }
+    }
+
+    fun canDownloadOnCurrentNetwork(): Boolean {
+        val mode = _downloadNetworkMode.value
+        if (mode == DownloadNetworkMode.WIFI_OR_MOBILE) return true
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    fun refreshProviders() { }
+
+    fun onQueryChanged(value: String) {
+        _query.value = value
+        val q = value.trim()
+        autoSearchJob?.cancel()
+        if (q.length < 2 || isDataSaverActive() || _offlineOnly.value) return
+        if (q.equals(lastAutoSearchedQuery, ignoreCase = true)) return
+        autoSearchJob = viewModelScope.launch {
+            delay(300)
+            val current = _query.value.trim()
+            if (current.length < 2 || isDataSaverActive() || _offlineOnly.value) return@launch
+            if (current.equals(lastAutoSearchedQuery, ignoreCase = true)) return@launch
+            lastAutoSearchedQuery = current
+            search(current)
+        }
+    }
+
+    fun search(queryOverride: String = _query.value) {
+        val q = queryOverride.trim()
+        if (q.isBlank()) return
+        if (_offlineOnly.value) {
+            _items.value = emptyList()
+            _messageIsError.value = true
+            _message.value = "Offline only is on. Search online is unavailable."
+            return
+        }
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            _loading.value = true
+            _messageIsError.value = false
+            _message.value = ""
+            try {
+                val now = System.currentTimeMillis()
+                val cached = searchCache[q]?.takeIf { now - it.first < 120_000L }?.second
+                val results = cached ?: withContext(Dispatchers.IO) {
+                    searchProvider.searchItems(q, 40)
+                }.also {
+                    searchCache[q] = now to it
+                    if (searchCache.size > 40) searchCache.remove(searchCache.keys.first())
+                }
+                if (_query.value.trim() != q) return@launch
+                _items.value = results
+                withContext(Dispatchers.IO) {
+                    historyDao.upsert(SearchHistoryEntity(q))
+                }
+                enrichItems(results)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _messageIsError.value = true
+                _message.value = e.message ?: "Search failed"
+            } finally {
+                _loading.value = false
+            }
+        }
+    }
+
+    fun searchFromHistory(value: String) {
+        if (_offlineOnly.value) {
+            _messageIsError.value = true
+            _message.value = "Offline only is on. Search online is unavailable."
+            return
+        }
+        _query.value = value
+        search(value)
+    }
+
+    fun toggleSelected(key: String) {
+        _selected.value = if (key in _selected.value) _selected.value - key else _selected.value + key
+    }
+
+    fun clearSelection() { _selected.value = emptySet() }
+    fun clearHistory() { viewModelScope.launch { withContext(Dispatchers.IO) { historyDao.clear() } } }
+
+    private fun enrichItems(items: List<SearchItem>) {
+        if (isDataSaverActive() || _offlineOnly.value) return
+        viewModelScope.launch {
+            val q = _query.value.trim()
+            if (q.isBlank()) return@launch
+            val top = items.take(5).mapNotNull { it.track }
+            val enriched = withContext(Dispatchers.IO) { top.map { metadata.enrich(it) } }
+            if (_query.value.trim() != q) return@launch
+            val byId = enriched.associateBy { it.id }
+            _items.value = _items.value.map { item ->
+                val track = item.track ?: return@map item
+                val replacement = byId[track.id] ?: return@map item
+                item.copy(
+                    title = replacement.displayTitle,
+                    subtitle = listOf(replacement.displayArtist, replacement.album).filter { !it.isNullOrBlank() && it != "Uncategorized" }.joinToString(" • "),
+                    thumbnailUrl = replacement.thumbnailUrl ?: item.thumbnailUrl,
+                    durationSeconds = if (track.durationSeconds > 0) track.durationSeconds else replacement.durationSeconds,
+                    track = replacement
+                )
+            }
+        }
+    }
+
+    // ---------------- Playback ----------------
+
+    fun play(track: Track) {
+        if (_offlineOnly.value && track.localPath.isNullOrBlank()) {
+            _messageIsError.value = true
+            _message.value = "Offline only is on. Play downloaded songs only."
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val local = withContext(Dispatchers.IO) { dao.find(track.id) }
+                val path = local?.localPath?.takeIf { File(it).exists() }
+                if (path != null) {
+                    PlayerController.playTracks(listOf(track), mapOf(track.id to path))
+                    return@launch
+                }
+                localOrCache(track).takeIf { it.isNotBlank() }?.let {
+                    PlayerController.playTracks(listOf(track), mapOf(track.id to it))
+                    return@launch
+                }
+                if (_offlineOnly.value) {
+                    _messageIsError.value = true
+                    _message.value = "This song is not downloaded."
+                    return@launch
+                }
+                val resolved = withContext(Dispatchers.IO) { downloads.resolveStream(track) }
+                PlayerController.playTracks(listOf(track), mapOf(track.id to resolved.url))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _messageIsError.value = true
+                _message.value = e.message ?: "Could not play track"
+            }
+        }
+    }
+
+    fun playLibrary(tracks: List<DownloadedTrackEntity>, startIndex: Int = 0) {
+        if (tracks.isEmpty()) return
+        shuffleQueueId = ""
+        val list = tracks.map { it.toTrack() }
+        PlayerController.playLocal(list, startIndex.coerceIn(0, list.lastIndex))
+    }
+
+    fun playMixed(tracks: List<Track>, shuffle: Boolean, startIndex: Int = 0) {
+        if (tracks.isEmpty()) return
+        val source = if (shuffle) shuffledWithoutRepeats(tracks) else tracks
+        val start = startIndex.coerceIn(0, source.lastIndex)
+        shuffleQueueId = ""
+        viewModelScope.launch {
+            val locals = withContext(Dispatchers.IO) { dao.allOnce().associateBy { it.id } }
+            val paths = mutableMapOf<String, String>()
+            for (track in source) {
+                val path = locals[track.id]?.localPath?.takeIf { File(it).exists() }
+                if (path != null) paths[track.id] = path
+            }
+            if (paths.isNotEmpty()) {
+                PlayerController.playTracks(source, paths, start)
+                return@launch
+            }
+            if (_offlineOnly.value) {
+                _messageIsError.value = true
+                _message.value = "These songs are not downloaded."
+                return@launch
+            }
+            val first = source[start]
+            val resolved = withContext(Dispatchers.IO) { downloads.resolveStream(first) }
+            PlayerController.playTracks(listOf(first), mapOf(first.id to resolved.url))
+        }
+    }
+
+    fun playSelected() {
+        val tracks = _items.value.filter { it.key in _selected.value }.mapNotNull { it.track }
+        if (tracks.isEmpty()) return
+        if (tracks.size == 1) play(tracks.first()) else playMixed(tracks, false)
+    }
+
+    fun playCollection(collection: SearchCollection) {
+        viewModelScope.launch {
+            try {
+                val tracks = withContext(Dispatchers.IO) { searchProvider.collectionTracks(collection) }
+                if (tracks.isEmpty()) {
+                    _messageIsError.value = true
+                    _message.value = "No songs found in this collection."
+                    return@launch
+                }
+                playMixed(tracks, false)
+            } catch (e: Exception) {
+                _messageIsError.value = true
+                _message.value = e.message ?: "Could not play collection"
+            }
+        }
+    }
+
+    fun showCollection(collection: SearchCollection) {
+        _openCollection.value = collection
+        viewModelScope.launch {
+            try {
+                _collectionTracks.value = withContext(Dispatchers.IO) { searchProvider.collectionTracks(collection) }
+            } catch (e: Exception) {
+                _messageIsError.value = true
+                _message.value = e.message ?: "Could not load collection"
+            }
+        }
+    }
+
+    fun dismissCollection() {
+        _openCollection.value = null
+        _collectionTracks.value = emptyList()
+    }
+
+    fun closeCollection() = dismissCollection()
+
+    fun playFavorites(shuffle: Boolean = false) {
+        viewModelScope.launch {
+            val tracks = withContext(Dispatchers.IO) { favoriteDao.allOnce().map { it.toTrack() } }
+            playMixed(tracks, shuffle)
+        }
+    }
+
+    fun playPlaylist(playlistId: String, shuffle: Boolean = false) {
+        viewModelScope.launch {
+            val tracks = withContext(Dispatchers.IO) { playlistDao.tracksOnce(playlistId).map { it.toTrack() } }
+            playMixed(tracks, shuffle)
+        }
+    }
+
+    fun playAlbum(albumName: String, shuffle: Boolean = false) {
+        viewModelScope.launch {
+            val tracks = withContext(Dispatchers.IO) { dao.allOnce().filter { it.album == albumName }.map { it.toTrack() } }
+            playMixed(tracks, shuffle)
+        }
+    }
+
+    fun playArtist(artistName: String, shuffle: Boolean = false) {
+        viewModelScope.launch {
+            val tracks = withContext(Dispatchers.IO) { dao.allOnce().filter { it.artist == artistName }.map { it.toTrack() } }
+            playMixed(tracks, shuffle)
+        }
+    }
+
+    fun currentShuffleMode(): Boolean = PlayerController.shuffle.value
+
+    /**
+     * Global shuffle: pick a random song from a random playlist containing the
+     * current song, excluding anything already played in this shuffle run.
+     */
+    fun playGlobalShuffle(current: Track? = PlayerController.currentTrack.value) {
+        viewModelScope.launch {
+            val libraryTracks = withContext(Dispatchers.IO) { dao.allOnce() }
+            val playlists = withContext(Dispatchers.IO) { playlistDao.playlistsOnce() }
+            val containers = mutableListOf<List<Track>>()
+            for (playlist in playlists) {
+                val tracks = withContext(Dispatchers.IO) { playlistDao.tracksOnce(playlist.id).map { it.toTrack() } }
+                if (current == null || tracks.any { it.id == current.id }) containers += tracks
+            }
+            if (containers.isEmpty()) containers += listOf(libraryTracks.map { it.toTrack() })
+            val localById = libraryTracks.associateBy { it.id }
+            val runKey = containers.flatten().map { it.id }.sorted().joinToString("|") + ":" + (current?.id ?: "")
+            if (shuffleQueueId != runKey) {
+                shuffleQueueId = runKey
+                shufflePlayed.clear()
+            }
+            current?.let { shufflePlayed += it.id }
+            val candidates = containers.random().filter { it.id !in shufflePlayed }
+            val choice = (candidates.ifEmpty { containers.flatten() }).randomOrNull() ?: return@launch
+            val path = localById[choice.id]?.localPath?.takeIf { File(it).exists() }
+            if (path != null) {
+                PlayerController.playTracks(listOf(choice), mapOf(choice.id to path))
+                shufflePlayed += choice.id
+            } else if (!_offlineOnly.value) {
+                try {
+                    val resolved = withContext(Dispatchers.IO) { downloads.resolveStream(choice) }
+                    PlayerController.playTracks(listOf(choice), mapOf(choice.id to resolved.url))
+                    shufflePlayed += choice.id
+                } catch (e: Exception) {
+                    _messageIsError.value = true
+                    _message.value = e.message ?: "Global shuffle failed"
+                }
+            }
+        }
+    }
+
+    private suspend fun playSmartNext(current: Track) {
+        if (PlayerController.shuffle.value) {
+            playGlobalShuffle(current)
+            return
+        }
+        val locals = withContext(Dispatchers.IO) { dao.allOnce() }
+        val playlists = withContext(Dispatchers.IO) { playlistDao.playlistsOnce() }
+        val scope = PlayerController.recommendationScope.value
+        val containers = mutableListOf<List<Track>>()
+        if (scope == RecommendationScope.SAME_COLLECTION || true) {
+            for (playlist in playlists) {
+                val tracks = withContext(Dispatchers.IO) { playlistDao.tracksOnce(playlist.id).map { it.toTrack() } }
+                if (tracks.any { it.id == current.id }) containers += tracks
+            }
+            locals.groupBy { it.album }.values.forEach { group ->
+                val tracks = group.map { it.toTrack() }
+                if (tracks.any { it.id == current.id }) containers += tracks
+            }
+            locals.groupBy { it.artist }.values.forEach { group ->
+                val tracks = group.map { it.toTrack() }
+                if (tracks.any { it.id == current.id }) containers += tracks
+            }
+        }
+        if (containers.isEmpty()) containers += listOf(locals.map { it.toTrack() })
+        val pool = containers.random().filter { it.id != current.id }
+        val candidate = pool.randomOrNull()
+        if (candidate == null) {
+            PlayerController.nextInQueue()
+            return
+        }
+        val local = locals.find { it.id == candidate.id }
+        val uri = when {
+            local?.localPath != null && File(local.localPath).exists() -> local.localPath
+            _offlineOnly.value -> null
+            else -> runCatching { withContext(Dispatchers.IO) { downloads.resolveStream(candidate).url } }.getOrNull()
+        }
+        if (uri.isNullOrBlank()) PlayerController.nextInQueue() else PlayerController.playNext(candidate, uri)
+    }
+
+    /** Shuffle that cycles every song once before any song can repeat. */
+    private fun shuffledWithoutRepeats(tracks: List<Track>): List<Track> {
+        if (tracks.size <= 1) return tracks
+        return tracks.distinctBy { it.id }.shuffled()
+    }
+
+    // ---------------- Downloads ----------------
+
+    fun downloadCollection(collection: SearchCollection) {
+        viewModelScope.launch {
+            if (!canDownloadOnCurrentNetwork()) {
+                _messageIsError.value = true
+                _message.value = "Downloads are set to Wi-Fi only."
+                return@launch
+            }
+            try {
+                val tracks = withContext(Dispatchers.IO) { searchProvider.collectionTracks(collection) }
+                if (tracks.isEmpty()) {
+                    _messageIsError.value = true
+                    _message.value = "No songs to download."
+                    return@launch
+                }
+                downloadTracks("Download ${collection.title}", tracks)
+            } catch (e: Exception) {
+                _messageIsError.value = true
+                _message.value = e.message ?: "Could not download collection"
+            }
+        }
+    }
+
+    fun downloadSelected() {
+        val tracks = _items.value.filter { it.key in _selected.value }.mapNotNull { it.track }
+        if (tracks.isNotEmpty()) downloadTracks("Selected songs", tracks)
+    }
+
+    fun downloadTrack(track: Track) = downloadTracks("Download", listOf(track))
+
+    private fun downloadTracks(label: String, tracks: List<Track>) {
+        viewModelScope.launch {
+            if (!canDownloadOnCurrentNetwork()) {
+                _messageIsError.value = true
+                _message.value = "Downloads are set to Wi-Fi only."
+                return@launch
+            }
+            val known = withContext(Dispatchers.IO) { dao.allOnce() }
+            val duplicates = tracks.filter { t -> known.any { normalizeTitle(it.title) == normalizeTitle(t.displayTitle) } }
+            if (duplicates.isNotEmpty() && _duplicateChoice.value == DuplicateChoice.ASK) {
+                _duplicatePrompt.value = DuplicatePrompt(label, tracks, duplicates.map { it.displayTitle })
+                return@launch
+            }
+            runDownloads(label, tracks, if (_duplicateChoice.value == DuplicateChoice.ASK) null else _duplicateChoice.value, known)
+        }
+    }
+
+    fun resolveDuplicateChoice(choice: DuplicateChoice, remember: Boolean) {
+        val prompt = _duplicatePrompt.value ?: return
+        _duplicatePrompt.value = null
+        if (remember) {
+            _duplicateChoice.value = choice
+            prefs.edit().putString(KEY_DUPLICATE_CHOICE, choice.name).apply()
+        }
+        viewModelScope.launch {
+            val known = withContext(Dispatchers.IO) { dao.allOnce() }
+            runDownloads(prompt.label, prompt.tracks, choice, known)
+        }
+    }
+
+    fun cancelDuplicatePrompt() { _duplicatePrompt.value = null }
+
+    fun cycleDuplicateChoice() {
+        val next = when (_duplicateChoice.value) {
+            DuplicateChoice.ASK -> DuplicateChoice.REPLACE
+            DuplicateChoice.REPLACE -> DuplicateChoice.KEEP
+            DuplicateChoice.KEEP -> DuplicateChoice.SKIP
+            DuplicateChoice.SKIP -> DuplicateChoice.ASK
+        }
+        _duplicateChoice.value = next
+        prefs.edit().putString(KEY_DUPLICATE_CHOICE, next.name).apply()
+    }
+
+    private suspend fun runDownloads(
+        label: String,
+        tracks: List<Track>,
+        duplicateChoice: DuplicateChoice?,
+        initial: List<DownloadedTrackEntity>
+    ) {
+        val known = initial.toMutableList()
+        val toDownload = mutableListOf<Track>()
+        var skipped = 0
+        for (track in tracks) {
+            val matches = known.filter { normalizeTitle(it.title) == normalizeTitle(track.displayTitle) }
+            when {
+                matches.isEmpty() -> {
+                    toDownload += track
+                    known += newEntity(track.id, track.displayTitle, track.displayArtist, track.durationSeconds, track.thumbnailUrl, "", track.album, track.genre)
+                }
+                duplicateChoice == DuplicateChoice.REPLACE -> {
+                    withContext(Dispatchers.IO) { for (m in matches) downloads.remove(m) }
+                    known.removeAll(matches)
+                    toDownload += track
+                    known += newEntity(track.id, track.displayTitle, track.displayArtist, track.durationSeconds, track.thumbnailUrl, "", track.album, track.genre)
+                }
+                duplicateChoice == DuplicateChoice.KEEP -> {
+                    val renamed = track.copy(title = uniqueTitle(track.displayTitle, known))
+                    toDownload += renamed
+                    known += newEntity(renamed.id, renamed.title, renamed.displayArtist, renamed.durationSeconds, renamed.thumbnailUrl, "", renamed.album, renamed.genre)
+                }
+                else -> skipped++
+            }
+        }
+        if (toDownload.isNotEmpty()) {
+            DownloadQueueManager.enqueue(getApplication(), toDownload)
+            _messageIsError.value = false
+            _message.value = "Downloading ${toDownload.size} song${if (toDownload.size == 1) "" else "s"} from $label" +
+                if (skipped > 0) " ($skipped skipped)" else ""
+        } else {
+            _messageIsError.value = skipped > 0
+            _message.value = if (skipped > 0) "All selected songs were skipped." else "Nothing to download."
+        }
+    }
+
+    fun cancelDownload(id: String) = DownloadQueueManager.cancel(id)
+    fun cancelAllDownloads() = DownloadQueueManager.cancelAll()
+    fun clearFinishedDownloads() = DownloadQueueManager.clearFinished()
+
+    // ---------------- Favorites ----------------
+
+    fun toggleFavorite(id: String) {
+        viewModelScope.launch {
+            val track = favoriteDao.find(id)?.toTrack() ?: dao.find(id)?.toTrack() ?: return@launch
+            setFavoriteInternal(track)
+        }
+    }
+
+    fun toggleFavorite(track: Track) {
+        viewModelScope.launch { setFavoriteInternal(track) }
+    }
+
+    fun toggleFavoriteTracks(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        viewModelScope.launch {
+            val ids = tracks.map { it.id }.toSet()
+            val existing = withContext(Dispatchers.IO) { favoriteDao.ids().first().toSet() }
+            val allFavorite = ids.all { it in existing }
+            for (track in tracks) {
+                val isFavorite = track.id in existing
+                if (allFavorite && isFavorite) {
+                    withContext(Dispatchers.IO) {
+                        favoriteDao.delete(track.id)
+                        dao.setFavorite(track.id, false)
+                    }
+                } else if (!allFavorite && !isFavorite) {
+                    withContext(Dispatchers.IO) {
+                        favoriteDao.upsert(track.toFavoriteEntity())
+                        dao.setFavorite(track.id, true)
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun setFavoriteInternal(track: Track) {
+        val isFavorite = withContext(Dispatchers.IO) { favoriteDao.find(track.id) != null }
+        withContext(Dispatchers.IO) {
+            if (isFavorite) favoriteDao.delete(track.id) else favoriteDao.upsert(track.toFavoriteEntity())
+            if (dao.find(track.id) != null) dao.setFavorite(track.id, !isFavorite)
+        }
+    }
+
+    // ---------------- Library ----------------
+
+    fun addLibrarySelection(ids: List<String>) { _selectedLibrary.value = _selectedLibrary.value + ids }
+    fun removeLibrarySelection(ids: List<String>) { _selectedLibrary.value = _selectedLibrary.value - ids.toSet() }
+    fun toggleLibrarySelected(id: String) {
+        _selectedLibrary.value = if (id in _selectedLibrary.value) _selectedLibrary.value - id else _selectedLibrary.value + id
+    }
+    fun clearLibrarySelection() { _selectedLibrary.value = emptySet() }
+    fun selectAllLibrary(ids: List<String>) {
+        _selectedLibrary.value = if (ids.isNotEmpty() && _selectedLibrary.value.containsAll(ids)) emptySet() else ids.toSet()
+    }
+    fun selectPlaylistTracks(playlistId: String) {
+        viewModelScope.launch {
+            addLibrarySelection(withContext(Dispatchers.IO) { playlistDao.tracksOnce(playlistId).map { it.trackId } })
+        }
+    }
+    fun deleteSelectedLibrary() {
+        viewModelScope.launch {
+            val ids = _selectedLibrary.value
+            val tracks = withContext(Dispatchers.IO) { dao.allOnce().filter { it.id in ids } }
+            withContext(Dispatchers.IO) { tracks.forEach { downloads.remove(it) } }
+            _selectedLibrary.value = emptySet()
+            _messageIsError.value = false
+            _message.value = "Deleted ${tracks.size} songs."
+        }
+    }
+    fun delete(track: DownloadedTrackEntity) {
+        viewModelScope.launch { withContext(Dispatchers.IO) { downloads.remove(track) } }
+    }
+    fun setAlbum(id: String, album: String) {
+        viewModelScope.launch { withContext(Dispatchers.IO) { dao.setAlbum(id, album.trim().ifBlank { "Uncategorized" }) } }
+    }
+    fun setGenre(id: String, genre: String) {
+        viewModelScope.launch { withContext(Dispatchers.IO) { dao.setGenre(id, genre.trim().ifBlank { "Uncategorized" }) } }
+    }
+
+    // ---------------- Playlists ----------------
+
+    fun createPlaylist(name: String, onCreated: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            val id = UUID.randomUUID().toString()
+            withContext(Dispatchers.IO) { playlistDao.create(PlaylistEntity(id, name.trim().ifBlank { "New playlist" })) }
+            onCreated(id)
+        }
+    }
+    fun deletePlaylist(playlistId: String) {
+        viewModelScope.launch { withContext(Dispatchers.IO) { playlistDao.delete(playlistId) } }
+    }
+    fun addTrackToPlaylist(playlistId: String, track: Track) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val position = playlistDao.nextPosition(playlistId)
+                playlistDao.addTrack(
+                    PlaylistTrackEntity(
+                        playlistId = playlistId,
+                        trackId = track.id,
+                        title = track.displayTitle,
+                        artist = track.displayArtist,
+                        durationSeconds = track.durationSeconds,
+                        thumbnailUrl = track.thumbnailUrl,
+                        sourceUrl = track.sourceUrl,
+                        localPath = track.localPath,
+                        position = position
+                    )
+                )
+            }
+        }
+    }
+    fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
+        viewModelScope.launch { withContext(Dispatchers.IO) { playlistDao.removeTrack(playlistId, trackId) } }
+    }
+    fun playlistTracks(playlistId: String): Flow<List<PlaylistTrackEntity>> = playlistDao.tracks(playlistId)
+    fun playlistTrackIds(playlistId: String): List<String> = runBlocking { playlistDao.tracksOnce(playlistId).map { it.trackId } }
+
+    // ---------------- Lyrics ----------------
+
+    fun loadLyrics(track: Track?) {
+        if (track == null) {
+            _lyrics.value = LyricsUiState()
+            return
+        }
+        viewModelScope.launch {
+            _lyrics.value = LyricsUiState(loading = true)
+            val result = withContext(Dispatchers.IO) { lyricsRepo.fetch(track) }
+            _lyrics.value = result.fold(
+                onSuccess = { LyricsUiState(lines = it.lines, loading = false, timed = it.timed) },
+                onFailure = { LyricsUiState(message = it.message ?: "No lyrics found") }
+            )
+        }
+    }
+
+    private suspend fun localOrCache(track: Track): String {
+        val local = track.localPath?.takeIf { File(it).exists() }
+            ?: withContext(Dispatchers.IO) { dao.find(track.id)?.localPath?.takeIf { File(it).exists() } }
+        if (local != null) return local
+        if (_offlineOnly.value) return ""
+        return runCatching { downloads.streamCache(track) }.getOrDefault("")
+    }
+
+    private fun newEntity(
+        id: String,
+        title: String,
+        artist: String,
+        durationSeconds: Long,
+        thumbnailUrl: String?,
+        localPath: String,
+        album: String?,
+        genre: String?
+    ) = DownloadedTrackEntity(
+        id = id,
+        title = title,
+        artist = artist,
+        durationSeconds = durationSeconds,
+        thumbnailUrl = thumbnailUrl,
+        localPath = localPath,
+        album = album?.takeUnless { it.isBlank() } ?: "Uncategorized",
+        genre = genre?.takeUnless { it.isBlank() } ?: "Uncategorized"
+    )
+
+    private fun normalizeTitle(value: String): String = value.lowercase().replace(Regex("\\s+"), " ").trim()
+
+    private fun uniqueTitle(base: String, known: List<DownloadedTrackEntity>): String {
+        var n = 2
+        var candidate = "$base ($n)"
+        val names = known.map { normalizeTitle(it.title) }.toMutableSet()
+        while (normalizeTitle(candidate) in names) {
+            n++
+            candidate = "$base ($n)"
+        }
+        return candidate
+    }
+
+    companion object {
+        const val KEY_DOWNLOAD_QUALITY = "download_quality"
+        const val KEY_STREAMING_QUALITY = "streaming_quality"
+        const val KEY_DATA_SAVER_MODE = "data_saver_mode"
+        const val KEY_DOWNLOAD_NETWORK_MODE = "download_network_mode"
+        const val KEY_DUPLICATE_CHOICE = "duplicate_choice"
+        const val KEY_OFFLINE_ONLY = "offline_only"
+    }
+}
+
+internal fun DownloadedTrackEntity.toTrack() = Track(
+    id = id,
+    title = title,
+    artist = artist,
+    durationSeconds = durationSeconds,
+    thumbnailUrl = thumbnailUrl,
+    sourceUrl = null,
+    localPath = localPath,
+    album = album,
+    genre = genre
+)
+
+internal fun FavoriteTrackEntity.toTrack() = Track(
+    id = id,
+    title = title,
+    artist = artist,
+    durationSeconds = durationSeconds,
+    thumbnailUrl = thumbnailUrl,
+    sourceUrl = sourceUrl,
+    localPath = null,
+    album = null,
+    genre = null
+)
+
+internal fun PlaylistTrackEntity.toTrack() = Track(
+    id = trackId,
+    title = title,
+    artist = artist,
+    durationSeconds = durationSeconds,
+    thumbnailUrl = thumbnailUrl,
+    sourceUrl = sourceUrl,
+    localPath = localPath,
+    album = null,
+    genre = null
+)
+
+internal fun Track.toFavoriteEntity() = FavoriteTrackEntity(
+    id = id,
+    title = displayTitle,
+    artist = displayArtist,
+    durationSeconds = durationSeconds,
+    thumbnailUrl = thumbnailUrl,
+    sourceUrl = sourceUrl
+)
