@@ -54,27 +54,87 @@ class LyricsRepository {
                 .get()
                 .build()
 
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IllegalStateException("Lyrics HTTP ${response.code}")
-                }
-                val body = response.body?.string().orEmpty()
-                val json = runCatching { JSONObject(body) }.getOrNull()
-                    ?: throw IllegalStateException("Invalid lyrics response")
-                val synced = json.optString("syncedLyrics").orEmpty()
-                val plain = json.optString("plainLyrics").orEmpty()
-                val data = when {
-                    synced.isNotBlank() -> LyricsData(parseLrc(synced), true)
-                    plain.isNotBlank() -> LyricsData(parsePlain(plain), false)
-                    else -> LyricsData(emptyList(), false)
-                }
-                if (data.lines.isNotEmpty()) cache[key] = data else missing += key
-                Result.success(data)
-            }
+            val exact = execute(request)
+            val json = exact?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val chosen = json?.takeIf { it.optString("syncedLyrics").isNotBlank() || it.optString("plainLyrics").isNotBlank() }
+                ?: search(track)
+            val data = chosen?.let(::toLyricsData) ?: LyricsData(emptyList(), false)
+            if (data.lines.isNotEmpty()) cache[key] = data else missing += key
+            Result.success(data)
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
+
+    private fun execute(request: Request): String? = client.newCall(request).execute().use { response ->
+        if (!response.isSuccessful) null else response.body?.string()
+    }
+
+    /** LRCLIB get needs an exact duration match; search recovers near matches. */
+    private fun search(track: Track): JSONObject? {
+        val url = HttpUrl.Builder()
+            .scheme("https")
+            .host("lrclib.net")
+            .addPathSegment("api")
+            .addPathSegment("search")
+            .addQueryParameter("track_name", track.displayTitle)
+            .addQueryParameter("artist_name", track.displayArtist)
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("User-Agent", "OpenSpotify/0.1")
+            .get()
+            .build()
+        val body = execute(request) ?: return null
+        val results = runCatching { org.json.JSONArray(body) }.getOrNull() ?: return null
+        var best: JSONObject? = null
+        var bestScore = -1.0
+        for (i in 0 until results.length()) {
+            val item = results.optJSONObject(i) ?: continue
+            val synced = item.optString("syncedLyrics").orEmpty()
+            val plain = item.optString("plainLyrics").orEmpty()
+            if (synced.isBlank() && plain.isBlank()) continue
+            val duration = item.optDouble("duration", -1.0)
+            val durationScore = if (track.durationSeconds > 0 && duration > 0) {
+                1.0 - minOf(1.0, kotlin.math.abs(duration - track.durationSeconds) / 30.0)
+            } else {
+                0.5
+            }
+            val score = similarity(track.displayTitle, item.optString("trackName")) +
+                similarity(track.displayArtist, item.optString("artistName")) + durationScore
+            if (score > bestScore) {
+                bestScore = score
+                best = item
+            }
+        }
+        return best?.takeIf { bestScore >= 1.2 }
+    }
+
+    private fun toLyricsData(json: JSONObject): LyricsData {
+        val synced = json.optString("syncedLyrics").orEmpty()
+        val plain = json.optString("plainLyrics").orEmpty()
+        return when {
+            synced.isNotBlank() -> LyricsData(parseLrc(synced), true)
+            plain.isNotBlank() -> LyricsData(parsePlain(plain), false)
+            else -> LyricsData(emptyList(), false)
+        }
+    }
+
+    private fun similarity(left: String, right: String): Double {
+        val a = norm(left)
+        val b = norm(right)
+        if (a.isBlank() || b.isBlank()) return 0.0
+        if (a == b) return 2.0
+        val wordsA = a.split(' ').toSet()
+        val wordsB = b.split(' ').toSet()
+        val overlap = wordsA.intersect(wordsB).size.toDouble()
+        return overlap / maxOf(1, minOf(wordsA.size, wordsB.size))
+    }
+
+    private fun norm(value: String): String = value.lowercase()
+        .replace(Regex("[^a-z0-9 ]"), " ")
+        .replace("\\s+".toRegex(), " ")
+        .trim()
 
     private fun parseLrc(raw: String): List<LyricLine> {
         val lines = mutableListOf<LyricLine>()

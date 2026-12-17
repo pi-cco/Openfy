@@ -1,7 +1,15 @@
 package com.openspotify.app.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,13 +36,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import coil.compose.AsyncImage
+import com.openspotify.app.data.model.Track
 import com.openspotify.app.player.PlayerController
 import java.io.File
 import kotlin.math.absoluteValue
@@ -55,6 +70,16 @@ fun formatTime(ms: Long): String {
     val seconds = total % 60
     return "$minutes:${seconds.toString().padStart(2, '0')}"
 }
+
+/** Shared visual encoding for activable modes: green when on, muted when off. */
+@Composable
+fun ModeTint(active: Boolean): Color =
+    if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+
+/** Matching subtle background used with [ModeTint] for activable modes. */
+@Composable
+fun ModeBackground(active: Boolean): Color =
+    if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent
 
 @Composable
 fun SectionHeading(title: String, action: (@Composable () -> Unit)? = null) {
@@ -80,6 +105,9 @@ fun MiniPlayer(nav: NavController, vm: AppViewModel) {
     val isFavorite = track.id in favoriteIds
     val isDownloaded = downloaded.any { it.id == track.id && File(it.localPath).exists() }
     val progress = if (duration > 0) min(position.toFloat() / duration.toFloat(), 1f) else 0f
+    var slideDirection by remember { mutableIntStateOf(1) }
+    val trackById = remember { mutableStateMapOf(track.id to track) }
+    LaunchedEffect(track) { trackById[track.id] = track }
 
     Surface(
         color = Color(0xFF282828),
@@ -90,35 +118,75 @@ fun MiniPlayer(nav: NavController, vm: AppViewModel) {
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        var totalDrag = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { totalDrag = 0f },
+                            onDragEnd = {
+                                when {
+                                    totalDrag <= -56f -> {
+                                        slideDirection = 1
+                                        PlayerController.next()
+                                    }
+                                    totalDrag >= 56f -> {
+                                        slideDirection = -1
+                                        PlayerController.previous()
+                                    }
+                                }
+                            },
+                            onDragCancel = { totalDrag = 0f }
+                        ) { change, dragAmount ->
+                            change.consume()
+                            totalDrag += dragAmount
+                        }
+                    }
                     .clickable { nav.navigate("player") }
                     .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (!track.thumbnailUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = track.thumbnailUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(46.dp).clip(RoundedCornerShape(4.dp))
-                    )
-                } else {
-                    Spacer(Modifier.size(46.dp))
-                }
-                Spacer(Modifier.width(8.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        track.displayTitle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Text(
-                        track.displayArtist,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                AnimatedContent(
+                    targetState = track.id,
+                    modifier = Modifier.weight(1f),
+                    transitionSpec = {
+                        if (slideDirection >= 0) {
+                            (slideInHorizontally(initialOffsetX = { it }, animationSpec = tween(200)) + fadeIn(animationSpec = tween(200))) togetherWith
+                                (slideOutHorizontally(targetOffsetX = { -it }, animationSpec = tween(200)) + fadeOut(animationSpec = tween(200)))
+                        } else {
+                            (slideInHorizontally(initialOffsetX = { -it }, animationSpec = tween(200)) + fadeIn(animationSpec = tween(200))) togetherWith
+                                (slideOutHorizontally(targetOffsetX = { it }, animationSpec = tween(200)) + fadeOut(animationSpec = tween(200)))
+                        }
+                    },
+                    label = "mini-track"
+                ) { visibleId ->
+                    val visibleTrack = trackById[visibleId] ?: track
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (!visibleTrack.thumbnailUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = visibleTrack.thumbnailUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(46.dp).clip(RoundedCornerShape(4.dp))
+                            )
+                        } else {
+                            Spacer(Modifier.size(46.dp))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                visibleTrack.displayTitle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                visibleTrack.displayArtist,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
                 if (!isDownloaded && !track.sourceUrl.isNullOrBlank()) {
                     IconButton(
@@ -143,7 +211,10 @@ fun MiniPlayer(nav: NavController, vm: AppViewModel) {
                     )
                 }
                 IconButton(
-                    onClick = { PlayerController.previous() },
+                    onClick = {
+                        slideDirection = -1
+                        PlayerController.previous()
+                    },
                     modifier = Modifier.size(38.dp)
                 ) {
                     Icon(Icons.Default.SkipPrevious, "Previous track")
@@ -159,7 +230,10 @@ fun MiniPlayer(nav: NavController, vm: AppViewModel) {
                     )
                 }
                 IconButton(
-                    onClick = { PlayerController.next() },
+                    onClick = {
+                        slideDirection = 1
+                        PlayerController.next()
+                    },
                     modifier = Modifier.size(38.dp)
                 ) {
                     Icon(Icons.Default.SkipNext, "Next track")

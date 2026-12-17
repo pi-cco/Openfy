@@ -91,6 +91,7 @@ fun FavouritesScreen(vm: AppViewModel, initialPlaylistId: String? = null) {
                     }
                 },
                 actions = {
+                    DownloadStatusControl(vm)
                     OfflineOnlyToggle(vm)
                     TopBarMenu(vm) { close ->
                         if (openPlaylist != null) {

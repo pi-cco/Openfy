@@ -170,6 +170,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                         ) {
                             Icon(Icons.Default.Delete, "Delete selected")
                         }
+                        DownloadStatusControl(vm)
                         OfflineOnlyToggle(vm)
                     }
                 )
@@ -177,6 +178,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                 TopAppBar(
                     title = { Text("Your Library") },
                     actions = {
+                        DownloadStatusControl(vm)
                         OfflineOnlyToggle(vm)
                         TopBarMenu(vm)
                     }
@@ -912,10 +914,8 @@ private fun TrackDetailsDialog(
 
 private fun formatTrackDuration(seconds: Long): String {
     if (seconds <= 0) return ""
-    val h = seconds / 3600
-    val m = (seconds % 3600) / 60
-    val s = seconds % 60
-    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+    val minutes = maxOf(1, ((seconds + 30) / 60).toInt())
+    return "$minutes min"
 }
 
 private fun formatTotalDuration(seconds: Long): String {

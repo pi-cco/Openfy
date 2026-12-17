@@ -31,6 +31,26 @@ class MetadataEnricher {
         .callTimeout(8, TimeUnit.SECONDS)
         .build()
     private val cache = ConcurrentHashMap<String, TrackMetadata>()
+    private val artworkCache = ConcurrentHashMap<String, String>()
+
+    /** Returns a large square artwork URL for the player, or null when unavailable. */
+    suspend fun highResArtwork(track: Track): String? = withContext(Dispatchers.IO) {
+        val key = "${norm(track.displayArtist)}|${norm(track.displayTitle)}"
+        artworkCache[key]?.let { return@withContext it }
+        cache[key]?.artwork?.takeIf { it.isNotBlank() }?.let {
+            artworkCache[key] = it
+            return@withContext it
+        }
+        val query = listOf(track.displayArtist, track.displayTitle)
+            .filter { !isPlaceholder(it) }
+            .joinToString(" ")
+            .ifBlank { track.displayTitle }
+        val artwork = runCatching { fromItunes(query, track).artwork }.getOrNull()
+            ?: runCatching { fromDeezer(query, track).artwork }.getOrNull()
+            ?: upscaleYouTube(track.thumbnailUrl)
+        if (!artwork.isNullOrBlank()) artworkCache[key] = artwork
+        artwork?.takeIf { it.isNotBlank() }
+    }
 
     suspend fun enrich(track: Track): Track = withContext(Dispatchers.IO) {
         if (!needsWork(track.artist, track.album, track.genre, track.thumbnailUrl)) {
@@ -160,6 +180,13 @@ class MetadataEnricher {
         .trim()
 
     private fun encoded(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+    private fun upscaleYouTube(url: String?): String? {
+        if (url.isNullOrBlank()) return null
+        val videoId = Regex("(?:v=|/vi/|youtu\\.be/)([A-Za-z0-9_-]{11})").find(url)?.groupValues?.get(1)
+            ?: return url
+        return "https://i.ytimg.com/vi/$videoId/maxresdefault.jpg"
+    }
 
     private fun needsWork(artist: String?, album: String?, genre: String?, artwork: String?): Boolean =
         isPlaceholder(artist) || isPlaceholder(album) || isPlaceholder(genre) || artwork.isNullOrBlank()

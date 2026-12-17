@@ -2,9 +2,11 @@
 
 package com.openspotify.app.ui
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,13 +14,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -26,9 +28,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
@@ -56,11 +60,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,6 +74,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.navigation.NavController
 import coil.compose.AsyncImage
+import com.openspotify.app.data.model.Track
 import com.openspotify.app.player.PlayerController
 
 @Composable
@@ -77,18 +84,28 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
     val index by PlayerController.currentIndex.collectAsState()
     val playing by PlayerController.isPlaying.collectAsState()
     val shuffle by PlayerController.shuffle.collectAsState()
+    val globalShuffle by PlayerController.globalShuffle.collectAsState()
     val repeat by PlayerController.repeat.collectAsState()
     val recommendationScope by PlayerController.recommendationScope.collectAsState()
-    val duplicateChoice by vm.duplicateChoice.collectAsState()
     val sleep by PlayerController.sleepRemainingSeconds.collectAsState()
     val position by PlayerController.positionMs.collectAsState()
     val duration by PlayerController.durationMs.collectAsState()
     val lyricsState by vm.lyrics.collectAsState()
+    val highResArtwork by vm.playerArtwork.collectAsState()
+    val userQueuedIds by PlayerController.userQueuedIds.collectAsState()
 
     val current = queue.getOrNull(index)
+    val displayQueue = remember(queue, index, userQueuedIds) {
+        val upcoming = queue.mapIndexedNotNull { i, track ->
+            if (i > index) QueueEntry(track, i) else null
+        }
+        val userAdded = upcoming.filter { it.track.id in userQueuedIds }
+        if (userAdded.isNotEmpty()) userAdded else upcoming.take(3)
+    }
+    LaunchedEffect(current?.id) { vm.loadLyrics(current) }
+    LaunchedEffect(current?.id) { vm.loadArtwork(current) }
     var menuExpanded by remember { mutableStateOf(false) }
     var showAddToPlaylist by remember { mutableStateOf(false) }
-    var showQueue by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
     var showFullLyrics by remember { mutableStateOf(false) }
     val fullLyricListState = rememberLazyListState()
@@ -115,6 +132,7 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
                     }
                 },
                 actions = {
+                    DownloadStatusControl(vm)
                     OfflineOnlyToggle(vm)
                     if (current != null) {
                         val isFavorite = current.id in favoriteIds
@@ -149,38 +167,10 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Queue") },
-                            onClick = {
-                                menuExpanded = false
-                                showQueue = true
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (shuffle) "Shuffle: on" else "Shuffle: off") },
-                            onClick = {
-                                menuExpanded = false
-                                PlayerController.toggleShuffle()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (repeat) "Loop playlist: on" else "Loop playlist: off") },
-                            onClick = {
-                                menuExpanded = false
-                                PlayerController.toggleRepeat()
-                            }
-                        )
-                        DropdownMenuItem(
                             text = { Text("Recommended: ${recommendationScope.label}") },
                             onClick = {
                                 menuExpanded = false
                                 PlayerController.toggleRecommendationScope()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Duplicate downloads: ${duplicateChoice.label}") },
-                            onClick = {
-                                menuExpanded = false
-                                vm.cycleDuplicateChoice()
                             }
                         )
                         DropdownMenuItem(
@@ -216,9 +206,9 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
         ) {
             if (current != null) {
                 Spacer(Modifier.height(12.dp))
-                if (!current.thumbnailUrl.isNullOrBlank()) {
+                if (!current.thumbnailUrl.isNullOrBlank() || highResArtwork != null) {
                     AsyncImage(
-                        model = current.thumbnailUrl,
+                        model = highResArtwork ?: current.thumbnailUrl,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -253,20 +243,25 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
             }
 
             Spacer(Modifier.height(8.dp))
+            val shuffleTint = ModeTint(shuffle)
+            val globalTint = ModeTint(globalShuffle)
+            val repeatTint = ModeTint(repeat)
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                IconButton(onClick = { PlayerController.toggleShuffle() }) {
-                    Icon(
-                        Icons.Default.Shuffle,
-                        "Shuffle collection",
-                        tint = if (shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                IconButton(
+                    onClick = { PlayerController.toggleShuffle() },
+                    modifier = Modifier.background(ModeBackground(shuffle), CircleShape)
+                ) {
+                    Icon(Icons.Default.Shuffle, "Shuffle collection", tint = shuffleTint)
                 }
-                IconButton(onClick = { vm.playGlobalShuffle(current) }) {
-                    GlobalShuffleIcon(tint = MaterialTheme.colorScheme.primary)
+                IconButton(
+                    onClick = { vm.toggleGlobalShuffle() },
+                    modifier = Modifier.background(ModeBackground(globalShuffle), CircleShape)
+                ) {
+                    GlobalShuffleIcon(tint = globalTint)
                 }
                 IconButton(onClick = { PlayerController.previous() }) { Icon(Icons.Default.SkipPrevious, "Previous") }
                 IconButton(onClick = { PlayerController.playPause() }) {
@@ -278,117 +273,84 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
                     )
                 }
                 IconButton(onClick = { PlayerController.next() }) { Icon(Icons.Default.SkipNext, "Next") }
-                IconButton(onClick = { PlayerController.toggleRepeat() }) {
-                    Icon(
-                        Icons.Default.Repeat,
-                        "Loop playlist",
-                        tint = if (repeat) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                IconButton(
+                    onClick = { PlayerController.toggleRepeat() },
+                    modifier = Modifier.background(ModeBackground(repeat), CircleShape)
+                ) {
+                    Icon(Icons.Default.Repeat, "Loop playlist", tint = repeatTint)
                 }
             }
 
             Spacer(Modifier.height(12.dp))
-            Text("Queue (${queue.size})", style = MaterialTheme.typography.titleMedium)
-            Column {
-                queue.forEachIndexed { i, track ->
-                    Row(
-                        Modifier.fillMaxWidth().clickable { PlayerController.playAtIndex(i) }.padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "${i + 1}",
-                            color = if (i == index) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                track.displayTitle,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                color = if (i == index) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                track.displayArtist,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (i == index && playing) {
-                            Icon(Icons.Default.PlayArrow, "Playing", tint = MaterialTheme.colorScheme.primary)
-                        }
-                    }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Lyrics",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                if (lyricsState.loading) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                 }
-
-                Spacer(Modifier.height(16.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Lyrics",
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (lyricsState.loading) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    }
-                    if (lyricsState.message.isNotBlank()) {
-                        TextButton(onClick = { vm.loadLyrics(current) }) { Text("Retry") }
-                    }
-                    TextButton(
-                        onClick = { showFullLyrics = true },
-                        enabled = lyricsState.lines.isNotEmpty()
-                    ) { Text("Full screen") }
+                if (lyricsState.message.isNotBlank()) {
+                    TextButton(onClick = { vm.loadLyrics(current) }) { Text("Retry") }
                 }
-                Spacer(Modifier.height(6.dp))
-
-                when {
-                    lyricsState.lines.isNotEmpty() -> {
-                        val last = lyricsState.lines.lastIndex
-                        val start = if (activeLyric >= 0) (activeLyric - 1).coerceAtLeast(0) else 0
-                        val end = if (activeLyric >= 0) (activeLyric + 4).coerceAtMost(last) else 4.coerceAtMost(last)
-                        for (i in start..end) {
-                            val line = lyricsState.lines[i]
-                            val active = lyricsState.timed && i == activeLyric
-                            Text(
-                                line.text,
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                                color = if (active) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                        alpha = if (lyricsState.timed && i < activeLyric) 0.45f else 0.75f
-                                    )
-                                },
-                                style = if (active) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
-                            )
-                        }
-                        if (!lyricsState.timed) {
-                            Text(
-                                "No timed lyrics available; showing plain text.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    lyricsState.loading -> Text(
-                        "Loading lyrics...",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    lyricsState.message.isNotBlank() -> Text(
-                        lyricsState.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                    else -> Text(
-                        "No lyrics available for this song.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
+                TextButton(
+                    onClick = { showFullLyrics = true },
+                    enabled = lyricsState.lines.isNotEmpty()
+                ) { Text("Full screen") }
             }
+            Spacer(Modifier.height(6.dp))
+
+            when {
+                lyricsState.lines.isNotEmpty() -> {
+                    val last = lyricsState.lines.lastIndex
+                    val start = if (activeLyric >= 0) (activeLyric - 1).coerceAtLeast(0) else 0
+                    val end = if (activeLyric >= 0) (activeLyric + 4).coerceAtMost(last) else 4.coerceAtMost(last)
+                    for (i in start..end) {
+                        val line = lyricsState.lines[i]
+                        val active = lyricsState.timed && i == activeLyric
+                        Text(
+                            line.text,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            color = if (active) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                    alpha = if (lyricsState.timed && i < activeLyric) 0.45f else 0.75f
+                                )
+                            },
+                            style = if (active) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+                        )
+                    }
+                    if (!lyricsState.timed) {
+                        Text(
+                            "No timed lyrics available; showing plain text.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                lyricsState.loading -> Text(
+                    "Loading lyrics...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                lyricsState.message.isNotBlank() -> Text(
+                    lyricsState.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+                else -> Text(
+                    "No lyrics available for this song.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Spacer(Modifier.height(16.dp))
+            Text("Queue (${displayQueue.size})", style = MaterialTheme.typography.titleMedium)
+            QueueList(displayQueue, Modifier.fillMaxWidth())
         }
     }
 
@@ -461,44 +423,6 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
         AddToPlaylistDialog(vm, playlistTarget, onDismiss = { showAddToPlaylist = false })
     }
 
-    if (showQueue) {
-        AlertDialog(
-            onDismissRequest = { showQueue = false },
-            title = { Text("Queue") },
-            text = {
-                LazyColumn(Modifier.heightIn(max = 380.dp)) {
-                    itemsIndexed(queue) { i, track ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    PlayerController.playAtIndex(i)
-                                    showQueue = false
-                                }
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                "${i + 1}",
-                                color = if (i == index) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(track.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    track.displayArtist,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showQueue = false }) { Text("Close") } }
-        )
-    }
-
     if (showSleep) {
         AlertDialog(
             onDismissRequest = { showSleep = false },
@@ -521,22 +445,143 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
 }
 
 
-/** Globe outline crossed with a shuffle arrow: global shuffle across collections. */
+private data class QueueEntry(val track: Track, val index: Int)
+
 @Composable
-private fun GlobalShuffleIcon(tint: Color) {
-    Canvas(modifier = Modifier.size(24.dp)) {
-        val w = size.width
-        val h = size.height
-        val stroke = Stroke(width = 1.7.dp.toPx())
-        drawCircle(color = tint, radius = w * 0.36f, center = Offset(w / 2f, h / 2f), style = stroke)
-        drawLine(tint, Offset(w / 2f, h * 0.14f), Offset(w / 2f, h * 0.86f), strokeWidth = 1.2.dp.toPx())
-        drawLine(tint, Offset(w * 0.16f, h / 2f), Offset(w * 0.84f, h / 2f), strokeWidth = 1.2.dp.toPx())
-        drawLine(tint, Offset(w * 0.55f, h * 0.26f), Offset(w * 0.86f, h * 0.26f), strokeWidth = 1.6.dp.toPx())
-        drawLine(tint, Offset(w * 0.86f, h * 0.26f), Offset(w * 0.78f, h * 0.19f), strokeWidth = 1.6.dp.toPx())
-        drawLine(tint, Offset(w * 0.86f, h * 0.26f), Offset(w * 0.78f, h * 0.33f), strokeWidth = 1.6.dp.toPx())
-        drawLine(tint, Offset(w * 0.14f, h * 0.74f), Offset(w * 0.45f, h * 0.74f), strokeWidth = 1.6.dp.toPx())
-        drawLine(tint, Offset(w * 0.45f, h * 0.74f), Offset(w * 0.37f, h * 0.67f), strokeWidth = 1.6.dp.toPx())
-        drawLine(tint, Offset(w * 0.45f, h * 0.74f), Offset(w * 0.37f, h * 0.81f), strokeWidth = 1.6.dp.toPx())
-        drawLine(tint, Offset(w * 0.38f, h * 0.66f), Offset(w * 0.62f, h * 0.34f), strokeWidth = 1.6.dp.toPx())
+private fun QueueList(
+    entries: List<QueueEntry>,
+    modifier: Modifier = Modifier,
+    onTrackClick: (Int) -> Unit = { PlayerController.playAtIndex(it) }
+) {
+    Column(modifier) {
+        entries.forEachIndexed { position, entry ->
+            QueueRow(
+                entry = entry,
+                position = position,
+                previousIndex = entries.getOrNull(position - 1)?.index,
+                nextIndex = entries.getOrNull(position + 1)?.index,
+                onClick = { onTrackClick(entry.index) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun QueueRow(
+    entry: QueueEntry,
+    position: Int,
+    previousIndex: Int?,
+    nextIndex: Int?,
+    onClick: () -> Unit
+) {
+    val track = entry.track
+    val index = entry.index
+    val density = LocalDensity.current
+    val step = with(density) { 52.dp.toPx() }
+    var dragOffset by remember { mutableStateOf(0f) }
+    var reorderMenuOpen by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .size(28.dp, 44.dp)
+                .clickable { reorderMenuOpen = true }
+                .pointerInput(index) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        dragOffset += dragAmount.y
+                        if (dragOffset >= step && nextIndex != null) {
+                            PlayerController.moveQueueItem(index, nextIndex)
+                            dragOffset -= step
+                        } else if (dragOffset <= -step && previousIndex != null) {
+                            PlayerController.moveQueueItem(index, previousIndex)
+                            dragOffset += step
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Default.Menu,
+                contentDescription = "Drag to reorder",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            DropdownMenu(
+                expanded = reorderMenuOpen,
+                onDismissRequest = { reorderMenuOpen = false }
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Move up") },
+                    enabled = previousIndex != null,
+                    onClick = {
+                        reorderMenuOpen = false
+                        previousIndex?.let { PlayerController.moveQueueItem(index, it) }
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("Move down") },
+                    enabled = nextIndex != null,
+                    onClick = {
+                        reorderMenuOpen = false
+                        nextIndex?.let { PlayerController.moveQueueItem(index, it) }
+                    }
+                )
+            }
+        }
+        Spacer(Modifier.width(6.dp))
+        Row(
+            Modifier.weight(1f).clickable(onClick = onClick).padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("${position + 1}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(track.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    track.displayArtist,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        IconButton(onClick = { PlayerController.removeFromQueue(index) }) {
+            Icon(Icons.Default.Close, "Remove from queue")
+        }
+    }
+}
+
+/** Globe with a shuffle badge: global shuffle across collections. */
+@Composable
+fun GlobalShuffleIcon(tint: Color) {
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .semantics { contentDescription = "Global shuffle" },
+        contentAlignment = Alignment.BottomEnd
+    ) {
+        Icon(
+            Icons.Default.Public,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(24.dp)
+        )
+        Box(
+            modifier = Modifier
+                .size(13.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surface),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Default.Shuffle,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(10.dp)
+            )
+        }
     }
 }

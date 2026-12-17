@@ -29,6 +29,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import com.openspotify.app.data.model.DataSaverMode
+import com.openspotify.app.data.model.DuplicateChoice
 import com.openspotify.app.data.model.DownloadQuality
 import com.openspotify.app.data.model.StreamingQuality
 
@@ -40,6 +41,7 @@ fun SettingsDialog(vm: AppViewModel) {
     val downloadQuality by vm.downloadQuality.collectAsState()
     val streamingQuality by vm.streamingQuality.collectAsState()
     val dataSaverMode by vm.dataSaverMode.collectAsState()
+    val duplicateChoice by vm.duplicateChoice.collectAsState()
 
     AlertDialog(
         onDismissRequest = { vm.setShowSettings(false) },
@@ -89,6 +91,21 @@ fun SettingsDialog(vm: AppViewModel) {
                     options = com.openspotify.app.data.model.DownloadNetworkMode.values().toList(),
                     label = { it.label },
                     onSelect = { vm.setDownloadNetworkMode(it) }
+                )
+
+                Spacer(Modifier.height(14.dp))
+                Text("Duplicate downloads", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    "What to do when a downloaded song is already in the library.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(6.dp))
+                EnumDropdown(
+                    value = duplicateChoice,
+                    options = DuplicateChoice.values().toList(),
+                    label = { it.label },
+                    onSelect = { vm.setDuplicateChoice(it) }
                 )
             }
         },
