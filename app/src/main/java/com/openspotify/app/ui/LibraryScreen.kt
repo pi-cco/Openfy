@@ -431,6 +431,7 @@ private fun TrackList(
         items(tracks, key = { it.id }) { track ->
             LibraryTrackRow(
                 track = track,
+                isFavorite = track.id in favoriteIds,
                 onPlay = { vm.playLibrary(listOf(track)) },
                 onToggleFavorite = { vm.toggleFavorite(track.id) },
                 onEdit = { onEdit(track) },
