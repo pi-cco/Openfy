@@ -1,0 +1,304 @@
+package com.openspotify.app.data.download
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.media.MediaScannerConnection
+import android.os.Environment
+import com.openspotify.app.OpenSpotifyApp
+import com.openspotify.app.data.convert.FallbackConvertProvider
+import com.openspotify.app.data.convert.InvidiousAudioProvider
+import com.openspotify.app.data.convert.Mp3Result
+import com.openspotify.app.data.convert.OnDeviceConverter
+import com.openspotify.app.data.convert.ProviderConfig
+import com.openspotify.app.data.db.DownloadedTrackEntity
+import com.openspotify.app.data.metadata.MetadataEnricher
+import com.openspotify.app.data.model.DownloadQuality
+import com.openspotify.app.data.model.Track
+import com.openspotify.app.data.search.YouTubeAudioResolver
+import com.openspotify.app.util.FileNames
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+class DownloadManager(private val context: Context) {
+    data class ResolvedAudio(val url: String, val extension: String, val headers: Map<String, String> = emptyMap())
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.MINUTES)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+    private val fallback = FallbackConvertProvider(ProviderConfig.providers)
+    private val metadata = MetadataEnricher()
+    private val audioResolver = YouTubeAudioResolver()
+    private val invidious = ProviderConfig.providers.filterIsInstance<InvidiousAudioProvider>().firstOrNull()
+    private val dao = OpenSpotifyApp.instance.database.downloadedTrackDao()
+    private val prefs: SharedPreferences = context.applicationContext
+        .getSharedPreferences("player_prefs", Context.MODE_PRIVATE)
+    private val streamUrlCache = object : LinkedHashMap<String, Pair<Long, ResolvedAudio>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, ResolvedAudio>>?): Boolean = size > 48
+    }
+
+    private fun currentQuality(): DownloadQuality = runCatching {
+        DownloadQuality.valueOf(
+            prefs.getString(KEY_DOWNLOAD_QUALITY, DownloadQuality.HIGH.name) ?: DownloadQuality.HIGH.name
+        )
+    }.getOrDefault(DownloadQuality.HIGH)
+
+    private fun currentStreamingMaxKbps(): Int? = runCatching {
+        com.openspotify.app.data.model.StreamingQuality.valueOf(
+            prefs.getString(KEY_STREAMING_QUALITY, com.openspotify.app.data.model.StreamingQuality.HIGH.name)
+                ?: com.openspotify.app.data.model.StreamingQuality.HIGH.name
+        ).maxBitrateKbps
+    }.getOrDefault(null)
+
+    suspend fun download(
+        track: Track,
+        onProgress: ((bytesDownloaded: Long, totalBytes: Long, bytesPerSecond: Long) -> Unit)? = null
+    ) = withContext(Dispatchers.IO) {
+        val existing = dao.find(track.id)
+        if (existing != null && File(existing.localPath).exists()) return@withContext existing
+        val base = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: context.filesDir
+        val dir = File(base, "OpenSpotify")
+        if (!dir.exists()) dir.mkdirs()
+        val enriched = metadata.enrich(track)
+        val stem = "${FileNames.safe(enriched.displayArtist)} - ${FileNames.safe(enriched.displayTitle)}"
+        val obtained = obtainAudio(enriched, dir, stem, onProgress)
+        val file = runCatching {
+            val bitrate = currentQuality().bitrateKbps ?: return@runCatching obtained
+            val mp3 = File(dir, "$stem.$bitrate.mp3")
+            OnDeviceConverter.transcodeToMp3(obtained, mp3, bitrate)
+            if (obtained.absolutePath != mp3.absolutePath) obtained.delete()
+            mp3
+        }.getOrDefault(obtained)
+        val entity = DownloadedTrackEntity(
+            id = enriched.id,
+            title = enriched.displayTitle,
+            artist = enriched.displayArtist,
+            durationSeconds = enriched.durationSeconds,
+            thumbnailUrl = enriched.thumbnailUrl ?: track.thumbnailUrl,
+            localPath = file.absolutePath,
+            album = existing?.album?.takeUnless { it == "Uncategorized" }
+                ?: enriched.album?.takeUnless { it.isNullOrBlank() } ?: "Uncategorized",
+            genre = existing?.genre?.takeUnless { it == "Uncategorized" }
+                ?: enriched.genre?.takeUnless { it.isNullOrBlank() } ?: "Uncategorized",
+            favorite = existing?.favorite ?: false,
+            playCount = existing?.playCount ?: 0,
+            lastPlayedAt = existing?.lastPlayedAt ?: 0
+        )
+        dao.upsert(entity)
+        entity
+    }
+
+    suspend fun streamCache(track: Track): String = withContext(Dispatchers.IO) {
+        cleanTemp()
+        val stem = "stream_${track.id}"
+        val cached = listOf("mp3", "m4a", "webm", "ogg")
+            .map { File(context.cacheDir, "$stem.$it") }
+            .firstOrNull { it.exists() && it.length() > 0 }
+        if (cached != null) return@withContext cached.absolutePath
+        obtainAudio(track, context.cacheDir, stem).absolutePath
+    }
+
+    suspend fun resolveStream(track: Track): ResolvedAudio = withContext(Dispatchers.IO) {
+        val local = dao.find(track.id)?.localPath?.let { File(it) }?.takeIf { it.exists() }
+        if (local != null) return@withContext ResolvedAudio(local.absolutePath, local.extension.ifBlank { "m4a" })
+
+        synchronized(streamUrlCache) {
+            val cached = streamUrlCache[track.id]
+            if (cached != null && System.currentTimeMillis() - cached.first < STREAM_URL_TTL_MS) {
+                return@withContext cached.second
+            }
+        }
+
+        val failures = mutableListOf<String>()
+
+        // Fast path: direct YouTube audio URL (progressive playback, no full download).
+        try {
+            val source = track.sourceUrl ?: throw IllegalStateException("missing source URL")
+            val maxKbps = currentStreamingMaxKbps()
+            val url = audioResolver.resolve(source, maxKbps)
+            val resolved = ResolvedAudio(url, extensionFromUrl(url, "m4a"))
+            rememberResolved(track.id, resolved)
+            return@withContext resolved
+        } catch (e: Exception) {
+            failures += "Direct: ${message(e)}"
+        }
+
+        // Invidious proxied audio (reliable when direct URL is IP-bound/blocked).
+        try {
+            if (invidious == null || track.sourceUrl.isNullOrBlank()) throw IllegalStateException("unavailable")
+            val audio = invidious.resolveAudio(track.sourceUrl!!)
+            val resolved = ResolvedAudio(audio.url, audio.extension.ifBlank { "m4a" })
+            rememberResolved(track.id, resolved)
+            return@withContext resolved
+        } catch (e: Exception) {
+            failures += "Invidious: ${message(e)}"
+        }
+
+        // Last resort: conversion providers (may be slower/less reliable).
+        try {
+            val result = fallback.resolveMp3(track.sourceUrl ?: throw IllegalStateException("missing source URL")).first
+            val resolved = ResolvedAudio(result.url, result.extension.ifBlank { "mp3" })
+            rememberResolved(track.id, resolved)
+            return@withContext resolved
+        } catch (e: Exception) {
+            failures += "Providers: ${message(e)}"
+        }
+
+        throw IllegalStateException(failures.joinToString("; "))
+    }
+
+    private fun rememberResolved(trackId: String, audio: ResolvedAudio) {
+        synchronized(streamUrlCache) { streamUrlCache[trackId] = System.currentTimeMillis() to audio }
+    }
+
+    private fun extensionFromUrl(url: String, fallback: String): String {
+        val lower = url.lowercase()
+        return when {
+            lower.contains("mime=audio%2fwebm") || lower.contains(".webm") -> "webm"
+            lower.contains("mime=audio%2fmp4") || lower.contains(".m4a") -> "m4a"
+            lower.contains("mime=audio%2fmpeg") || lower.contains(".mp3") -> "mp3"
+            lower.contains("mime=audio%2fogg") || lower.contains(".ogg") -> "ogg"
+            else -> fallback
+        }
+    }
+
+    suspend fun remove(entity: DownloadedTrackEntity) = withContext(Dispatchers.IO) {
+        dao.delete(entity)
+        File(entity.localPath).delete()
+    }
+
+    suspend fun providerStatuses() = fallback.statuses()
+
+    /**
+     * Resolution order: online converters (Invidious first), direct YouTube
+     * audio extraction, then a progressive MP4 downloaded from Invidious and
+     * converted to MP3 locally with FFmpeg. Every failure is reported so the
+     * final error explains all three attempts.
+     */
+    private suspend fun obtainAudio(track: Track, dir: File, stem: String, onProgress: ((Long, Long, Long) -> Unit)? = null): File {
+        val failures = mutableListOf<String>()
+
+        try {
+            val audio = resolveAudio(track)
+            return saveRemote(audio, dir, stem, onProgress)
+        } catch (e: Exception) {
+            failures += "Provider: ${message(e)}"
+        }
+
+        try {
+            val source = track.sourceUrl ?: throw IllegalStateException("missing source URL")
+            val audio = Mp3Result(audioResolver.resolve(source), "m4a")
+            return saveRemote(audio, dir, stem, onProgress)
+        } catch (e: Exception) {
+            failures += "Direct audio: ${message(e)}"
+        }
+
+        if (invidious != null && !track.sourceUrl.isNullOrBlank()) {
+            try {
+                val mp4 = invidious.resolveProgressiveMp4(track.sourceUrl!!)
+                val raw = File(dir, ".$stem.source.mp4")
+                downloadToFile(mp4.url, raw, onProgress)
+                val mp3 = File(dir, "$stem.mp3")
+                OnDeviceConverter.mp4ToMp3(raw, mp3, currentQuality().bitrateKbps ?: 192)
+                raw.delete()
+                return mp3
+            } catch (e: Exception) {
+                failures += "On-device conversion: ${message(e)}"
+            }
+        } else {
+            failures += "On-device conversion: unavailable"
+        }
+
+        throw IllegalStateException(failures.joinToString("; "))
+    }
+
+    private suspend fun resolveAudio(track: Track): Mp3Result {
+        val url = track.sourceUrl ?: throw IllegalStateException("No source URL for ${track.displayTitle}")
+        return fallback.resolveMp3(url).first
+    }
+
+    private fun saveRemote(audio: Mp3Result, dir: File, stem: String, onProgress: ((Long, Long, Long) -> Unit)? = null): File {
+        val extension = audio.extension.ifBlank { "mp3" }
+        val file = File(dir, "$stem.$extension")
+        val part = File(dir, ".$stem.$extension.part")
+        downloadToFile(audio.url, part, onProgress)
+        if (file.exists()) file.delete()
+        if (!part.renameTo(file)) {
+            part.copyTo(file, overwrite = true)
+            part.delete()
+        }
+        if (dir != context.cacheDir) {
+            val mime = when (extension) {
+                "mp3" -> "audio/mpeg"
+                "m4a" -> "audio/mp4"
+                "webm" -> "audio/webm"
+                "ogg" -> "audio/ogg"
+                else -> "audio/*"
+            }
+            MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf(mime), null)
+        }
+        return file
+    }
+
+    private fun downloadToFile(url: String, target: File, onProgress: ((Long, Long, Long) -> Unit)? = null) {
+        val response = client.newCall(
+            Request.Builder()
+                .url(url)
+                .addHeader("User-Agent", "Mozilla/5.0")
+                .addHeader("Referer", "https://www.youtube.com/")
+                .get()
+                .build()
+        ).execute()
+        if (!response.isSuccessful) throw IllegalStateException("Audio download failed: HTTP ${response.code}")
+        val body = response.body ?: throw IllegalStateException("Audio download failed: empty body")
+        val total = body.contentLength()
+        body.byteStream().use { input ->
+            target.outputStream().use { output ->
+                val buf = ByteArray(16 * 1024)
+                var bytes = 0L
+                var lastTime = System.currentTimeMillis()
+                var lastBytes = 0L
+                var speed = 0L
+                while (true) {
+                    val read = input.read(buf)
+                    if (read == -1) break
+                    output.write(buf, 0, read)
+                    bytes += read
+                    val now = System.currentTimeMillis()
+                    val dt = now - lastTime
+                    if (dt >= 500) {
+                        speed = ((bytes - lastBytes) * 1000 / dt)
+                        lastBytes = bytes
+                        lastTime = now
+                        onProgress?.invoke(bytes, total, speed)
+                    }
+                }
+                onProgress?.invoke(bytes, total, speed)
+            }
+        }
+        if (target.length() == 0L) throw IllegalStateException("Audio download failed: empty file")
+    }
+
+    private fun message(e: Exception): String = e.message?.take(180) ?: e::class.java.simpleName
+
+    private fun cleanTemp(maxAgeMs: Long = 24 * 60 * 60 * 1000) {
+        val now = System.currentTimeMillis()
+        context.cacheDir.listFiles { f ->
+            (f.name.startsWith("stream_") || f.name.startsWith(".stream_")) &&
+                now - f.lastModified() > maxAgeMs
+        }?.forEach { it.delete() }
+    }
+
+    private companion object {
+        const val KEY_DOWNLOAD_QUALITY = "download_quality"
+        const val KEY_STREAMING_QUALITY = "streaming_quality"
+        const val STREAM_URL_TTL_MS = 10 * 60 * 1000L
+    }
+}
