@@ -162,9 +162,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var lastAutoSearchedQuery = ""
     private val searchCache = LinkedHashMap<String, Pair<Long, List<SearchItem>>>()
 
-    // Shuffle state that prevents repeats until the selected collection is exhausted.
-    private val shufflePlayed = mutableSetOf<String>()
-    private var shuffleQueueId = ""
+    // Global shuffle run: one stable pool, played once before any song repeats.
+    private val globalShufflePlayed = mutableSetOf<String>()
+    private var globalShufflePool: List<Track> = emptyList()
+
+    private fun resetGlobalShuffle() {
+        globalShufflePlayed.clear()
+        globalShufflePool = emptyList()
+    }
 
     init {
         PlayerController.onTrackPlayed = { track ->
@@ -372,7 +377,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun playLibrary(tracks: List<DownloadedTrackEntity>, startIndex: Int = 0) {
         if (tracks.isEmpty()) return
-        shuffleQueueId = ""
+        resetGlobalShuffle()
         val list = tracks.map { it.toTrack() }
         PlayerController.playLocal(list, startIndex.coerceIn(0, list.lastIndex))
     }
@@ -381,7 +386,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (tracks.isEmpty()) return
         val source = if (shuffle) shuffledWithoutRepeats(tracks) else tracks
         val start = startIndex.coerceIn(0, source.lastIndex)
-        shuffleQueueId = ""
+        resetGlobalShuffle()
         viewModelScope.launch {
             val locals = withContext(Dispatchers.IO) { dao.allOnce().associateBy { it.id } }
             val paths = mutableMapOf<String, String>()
@@ -477,66 +482,109 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun currentShuffleMode(): Boolean = PlayerController.shuffle.value
 
     /**
-     * Global shuffle: pick a random song from a random playlist containing the
-     * current song, excluding anything already played in this shuffle run.
+     * Global shuffle: pick a random song not heard in this run from a random
+     * playlist containing the current song. The run keeps the same pool until
+     * every song has been played once; only then does it start a new cycle.
      */
-    fun playGlobalShuffle(current: Track? = PlayerController.currentTrack.value) {
+    fun playGlobalShuffle(
+        current: Track? = PlayerController.currentTrack.value,
+        restart: Boolean = true
+    ) {
         viewModelScope.launch {
             val libraryTracks = withContext(Dispatchers.IO) { dao.allOnce() }
-            val playlists = withContext(Dispatchers.IO) { playlistDao.playlistsOnce() }
-            val containers = mutableListOf<List<Track>>()
-            for (playlist in playlists) {
-                val tracks = withContext(Dispatchers.IO) { playlistDao.tracksOnce(playlist.id).map { it.toTrack() } }
-                if (current == null || tracks.any { it.id == current.id }) containers += tracks
-            }
-            if (containers.isEmpty()) containers += listOf(libraryTracks.map { it.toTrack() })
             val localById = libraryTracks.associateBy { it.id }
-            val runKey = containers.flatten().map { it.id }.sorted().joinToString("|") + ":" + (current?.id ?: "")
-            if (shuffleQueueId != runKey) {
-                shuffleQueueId = runKey
-                shufflePlayed.clear()
+            val poolIds = globalShufflePool.map { it.id }.toSet()
+            val continueRun = !restart && globalShufflePool.isNotEmpty() && (current == null || current.id in poolIds)
+
+            if (!continueRun) {
+                val playlists = withContext(Dispatchers.IO) { playlistDao.playlistsOnce() }
+                val containers = mutableListOf<List<Track>>()
+                for (playlist in playlists) {
+                    val tracks = withContext(Dispatchers.IO) { playlistDao.tracksOnce(playlist.id).map { it.toTrack() } }
+                    if (current == null || tracks.any { it.id == current.id }) containers += tracks
+                }
+                if (containers.isEmpty()) containers += listOf(libraryTracks.map { it.toTrack() })
+                globalShufflePool = containers.flatten().distinctBy { it.id }
+                globalShufflePlayed.clear()
             }
-            current?.let { shufflePlayed += it.id }
-            val candidates = containers.random().filter { it.id !in shufflePlayed }
-            val choice = (candidates.ifEmpty { containers.flatten() }).randomOrNull() ?: return@launch
-            val path = localById[choice.id]?.localPath?.takeIf { File(it).exists() }
-            if (path != null) {
-                PlayerController.playTracks(listOf(choice), mapOf(choice.id to path))
-                shufflePlayed += choice.id
-            } else if (!_offlineOnly.value) {
-                try {
-                    val resolved = withContext(Dispatchers.IO) { downloads.resolveStream(choice) }
-                    PlayerController.playTracks(listOf(choice), mapOf(choice.id to resolved.url))
-                    shufflePlayed += choice.id
-                } catch (e: Exception) {
-                    _messageIsError.value = true
-                    _message.value = e.message ?: "Global shuffle failed"
+
+            current?.let { globalShufflePlayed += it.id }
+
+            // Prefer a container that still has unheard songs. Once none remain,
+            // finish the cycle with any remaining pool song, then reset.
+            val remaining = globalShufflePool.filter { it.id !in globalShufflePlayed }
+            if (remaining.isEmpty() && globalShufflePool.isNotEmpty()) {
+                globalShufflePlayed.clear()
+                current?.let { globalShufflePlayed += it.id }
+            }
+            val available = globalShufflePool.filter { it.id !in globalShufflePlayed }
+            val playlists = withContext(Dispatchers.IO) { playlistDao.playlistsOnce() }
+            val candidates = if (available.isEmpty()) {
+                available
+            } else {
+                val containers = playlists.mapNotNull { playlist ->
+                    val tracks = withContext(Dispatchers.IO) { playlistDao.tracksOnce(playlist.id).map { it.toTrack() } }
+                    val unheard = tracks.filter { it.id in available.map { song -> song.id }.toSet() }
+                    unheard.takeIf { it.isNotEmpty() }
+                }
+                (containers.randomOrNull() ?: available).filter { it.id in available.map { song -> song.id }.toSet() }
+            }
+            val choice = candidates.randomOrNull() ?: return@launch
+
+            val played = withContext(Dispatchers.IO) {
+                val path = localById[choice.id]?.localPath?.takeIf { File(it).exists() }
+                when {
+                    path != null -> {
+                        PlayerController.playTracks(listOf(choice), mapOf(choice.id to path))
+                        true
+                    }
+                    _offlineOnly.value -> false
+                    else -> try {
+                        val resolved = downloads.resolveStream(choice)
+                        PlayerController.playTracks(listOf(choice), mapOf(choice.id to resolved.url))
+                        true
+                    } catch (e: Exception) {
+                        _messageIsError.value = true
+                        _message.value = e.message ?: "Global shuffle failed"
+                        false
+                    }
                 }
             }
+            if (played) globalShufflePlayed += choice.id
         }
     }
 
     private suspend fun playSmartNext(current: Track) {
         if (PlayerController.shuffle.value) {
-            playGlobalShuffle(current)
+            playGlobalShuffle(current, restart = false)
             return
         }
         val locals = withContext(Dispatchers.IO) { dao.allOnce() }
         val playlists = withContext(Dispatchers.IO) { playlistDao.playlistsOnce() }
         val scope = PlayerController.recommendationScope.value
         val containers = mutableListOf<List<Track>>()
-        if (scope == RecommendationScope.SAME_COLLECTION || true) {
-            for (playlist in playlists) {
-                val tracks = withContext(Dispatchers.IO) { playlistDao.tracksOnce(playlist.id).map { it.toTrack() } }
+        for (playlist in playlists) {
+            val tracks = withContext(Dispatchers.IO) { playlistDao.tracksOnce(playlist.id).map { it.toTrack() } }
+            if (scope == RecommendationScope.SAME_COLLECTION) {
                 if (tracks.any { it.id == current.id }) containers += tracks
+            } else {
+                containers += tracks
             }
-            locals.groupBy { it.album }.values.forEach { group ->
-                val tracks = group.map { it.toTrack() }
+        }
+        locals.groupBy { it.album }.values.forEach { group ->
+            val tracks = group.map { it.toTrack() }
+            if (scope == RecommendationScope.SAME_COLLECTION) {
                 if (tracks.any { it.id == current.id }) containers += tracks
+            } else {
+                containers += tracks
             }
-            locals.groupBy { it.artist }.values.forEach { group ->
-                val tracks = group.map { it.toTrack() }
+        }
+        locals.groupBy { it.artist }.values.forEach { group ->
+            val tracks = group.map { it.toTrack() }
+            if (scope == RecommendationScope.SAME_COLLECTION) {
                 if (tracks.any { it.id == current.id }) containers += tracks
+            } else {
+                containers += tracks
             }
         }
         if (containers.isEmpty()) containers += listOf(locals.map { it.toTrack() })
