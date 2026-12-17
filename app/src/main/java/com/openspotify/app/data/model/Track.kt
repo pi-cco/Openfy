@@ -16,8 +16,7 @@ data class Track(
     val durationText: String
         get() {
             if (durationSeconds <= 0) return ""
-            val minutes = durationSeconds / 60
-            val seconds = durationSeconds % 60
-            return "$minutes:${seconds.toString().padStart(2, '0')}"
+            val minutes = maxOf(1, ((durationSeconds + 30) / 60).toInt())
+            return "$minutes min"
         }
 }

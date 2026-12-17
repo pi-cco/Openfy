@@ -164,6 +164,7 @@ fun SearchScreen(vm: AppViewModel) {
                     }
                 },
                 actions = {
+                    DownloadStatusControl(vm)
                     OfflineOnlyToggle(vm)
                     TopBarMenu(vm)
                 }

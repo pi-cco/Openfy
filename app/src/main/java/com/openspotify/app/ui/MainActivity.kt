@@ -1,6 +1,7 @@
 package com.openspotify.app.ui
 
 import android.Manifest
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -111,6 +112,9 @@ private fun AppShell() {
                 modifier = Modifier.fillMaxSize()
             ) {
             composable("home") { HomeScreen(vm, nav) }
+            composable("artist/{artistName}") { entry ->
+                ArtistScreen(vm, nav, Uri.decode(entry.arguments?.getString("artistName").orEmpty()))
+            }
             composable("search") { SearchScreen(vm) }
             composable("library") { LibraryScreen(vm, nav) }
             composable("favourites") { FavouritesScreen(vm, null) }
@@ -119,7 +123,6 @@ private fun AppShell() {
             }
             composable("player") { PlayerScreen(nav, vm) }
         }
-            DownloadStatusOverlay(vm, modifier = Modifier.align(androidx.compose.ui.Alignment.TopEnd).padding(top = 8.dp, end = 10.dp))
         }
     }
     DuplicateChoiceDialog(vm)

@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -25,13 +26,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.openspotify.app.data.download.DownloadQueueManager
 import com.openspotify.app.data.model.DownloadState
 
+/** Compact download status for the top bar, placed immediately left of the cloud toggle. */
 @Composable
-fun DownloadStatusOverlay(vm: AppViewModel, modifier: Modifier = Modifier) {
+fun DownloadStatusControl(vm: AppViewModel, modifier: Modifier = Modifier) {
     val queue by vm.downloadQueue.collectAsState()
     if (queue.isEmpty()) return
-    val active = queue.filter { it.state == DownloadState.QUEUED || it.state == DownloadState.DOWNLOADING }
+    val active = queue.filter {
+        it.state == DownloadState.QUEUED || it.state == DownloadState.DOWNLOADING || DownloadQueueManager.isRetryPending(it.id)
+    }
     val done = queue.count { it.state == DownloadState.DONE }
     val total = queue.size.coerceAtLeast(1)
     val overallProgress = queue.sumOf { item ->
@@ -51,39 +56,42 @@ fun DownloadStatusOverlay(vm: AppViewModel, modifier: Modifier = Modifier) {
         label = "dlhero-y"
     )
 
-    Column(modifier = modifier.widthIn(min = 72.dp, max = 120.dp), horizontalAlignment = Alignment.End) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f),
-            tonalElevation = 2.dp,
-            modifier = Modifier.clickable { showDialog = true }
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f),
+        tonalElevation = 2.dp,
+        modifier = modifier.clickable { showDialog = true }
+    ) {
+        Row(
+            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(contentAlignment = Alignment.TopEnd) {
-                    Icon(
-                        Icons.Default.Download,
-                        contentDescription = "Downloads",
-                        tint = if (active.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(24.dp).offset { IntOffset(0, if (active.isNotEmpty()) offsetY.toInt() else 0) }
-                    )
-                    if (active.isNotEmpty()) {
-                        Box(
-                            Modifier
-                                .offset(x = 8.dp, y = (-6).dp)
-                                .sizeIn(minWidth = 18.dp, minHeight = 18.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
-                                .padding(horizontal = 4.dp, vertical = 1.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("${active.size}", style = MaterialTheme.typography.labelSmall, color = Color.Black)
-                        }
+            Box(contentAlignment = Alignment.TopEnd) {
+                Icon(
+                    Icons.Default.Download,
+                    contentDescription = "Downloads",
+                    tint = if (active.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp).offset { IntOffset(0, if (active.isNotEmpty()) offsetY.toInt() else 0) }
+                )
+                if (active.isNotEmpty()) {
+                    Box(
+                        Modifier
+                            .offset(x = 7.dp, y = (-6).dp)
+                            .sizeIn(minWidth = 16.dp, minHeight = 16.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                            .padding(horizontal = 3.dp, vertical = 1.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("${active.size}", style = MaterialTheme.typography.labelSmall, color = Color.Black)
                     }
                 }
-                Spacer(Modifier.height(6.dp))
+            }
+            Spacer(Modifier.width(6.dp))
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 LinearProgressIndicator(
                     progress = { overallProgress.coerceIn(0f, 1f) },
-                    modifier = Modifier.width(56.dp).height(4.dp).clip(RoundedCornerShape(2.dp)),
+                    modifier = Modifier.width(40.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
                     trackColor = MaterialTheme.colorScheme.surface
                 )
                 Spacer(Modifier.height(2.dp))
@@ -123,10 +131,21 @@ fun DownloadStatusOverlay(vm: AppViewModel, modifier: Modifier = Modifier) {
                                         Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                                         Text(item.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    if (item.state == DownloadState.QUEUED || item.state == DownloadState.DOWNLOADING) {
-                                        IconButton(onClick = { vm.cancelDownload(item.id) }, modifier = Modifier.size(32.dp)) {
-                                            Icon(Icons.Default.Close, contentDescription = "Cancel")
+                                    if (item.state == DownloadState.FAILED || item.state == DownloadState.CANCELLED) {
+                                        IconButton(onClick = { vm.retryDownload(item.id) }, modifier = Modifier.size(32.dp)) {
+                                            Icon(Icons.Default.Refresh, contentDescription = "Retry download")
                                         }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (item.state == DownloadState.QUEUED ||
+                                                item.state == DownloadState.DOWNLOADING ||
+                                                DownloadQueueManager.isRetryPending(item.id)
+                                            ) vm.cancelDownload(item.id) else vm.dismissDownload(item.id)
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = if (item.state == DownloadState.FAILED || item.state == DownloadState.CANCELLED) "Dismiss" else "Cancel")
                                     }
                                 }
                                 Spacer(Modifier.height(4.dp))
