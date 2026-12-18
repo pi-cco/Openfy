@@ -22,7 +22,7 @@ internal object TrackFade {
     }
 
     fun fadeInGain(positionMs: Long, fadeStartPositionMs: Long, fadeMs: Long): Float {
-        if (fadeMs <= 0) return 1f
+        if (fadeMs <= 0 || positionMs < fadeStartPositionMs) return 1f
         return ((positionMs - fadeStartPositionMs).toFloat() / fadeMs).coerceIn(0f, 1f)
     }
 }

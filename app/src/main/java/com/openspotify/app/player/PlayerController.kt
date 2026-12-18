@@ -9,6 +9,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import com.openspotify.app.data.model.RecommendationScope
 import com.openspotify.app.data.model.Track
@@ -21,10 +22,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.io.File
 
 object PlayerController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var controller: MediaController? = null
+    private var connectFuture: ListenableFuture<MediaController>? = null
+    private var connecting = false
     private var queue: List<Track> = emptyList()
     private var uris: Map<String, String> = emptyMap()
     private var sleepJob: Job? = null
@@ -65,11 +69,17 @@ object PlayerController {
     private val _crossfadeSeconds = MutableStateFlow(PlaybackSettings.DEFAULT_CROSSFADE_SECONDS)
     val crossfadeSeconds: StateFlow<Int> = _crossfadeSeconds
 
-    private var _recommendationScope = MutableStateFlow(RecommendationScope.ACROSS_COLLECTIONS)
-    val recommendationScope: StateFlow<RecommendationScope> get() = _recommendationScope
+    private val _recommendationScope = MutableStateFlow(RecommendationScope.ACROSS_COLLECTIONS)
+    val recommendationScope: StateFlow<RecommendationScope> = _recommendationScope
+
+    private val _playbackSpeed = MutableStateFlow(PlaybackSpeedPolicy.DEFAULT_SPEED)
+    val playbackSpeed: StateFlow<Float> = _playbackSpeed
 
     private val _sleepRemainingSeconds = MutableStateFlow(0L)
     val sleepRemainingSeconds: StateFlow<Long> = _sleepRemainingSeconds
+
+    private val _sleepEndOfTrack = MutableStateFlow(false)
+    val sleepEndOfTrack: StateFlow<Boolean> = _sleepEndOfTrack
 
     private val _positionMs = MutableStateFlow(0L)
     val positionMs: StateFlow<Long> = _positionMs
@@ -98,6 +108,11 @@ object PlayerController {
         override fun onPlaybackStateChanged(playbackState: Int) {
             controller?.let { syncProgress(it) }
             if (playbackState == Player.STATE_ENDED) {
+                if (_sleepEndOfTrack.value) {
+                    _sleepEndOfTrack.value = false
+                    controller?.pause()
+                    return
+                }
                 val current = _currentTrack.value
                 val player = controller
                 val action = PlaybackModePolicy.playbackEndAction(
@@ -115,17 +130,48 @@ object PlayerController {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            val index = queue.indexOfFirst { it.id == mediaItem?.mediaId }
+            val mediaId = mediaItem?.mediaId
+            val controllerIndex = controller?.currentMediaItemIndex
+            val index = controllerIndex
+                ?.takeIf { it in queue.indices && queue[it].id == mediaId }
+                ?: queue.indexOfFirst { it.id == mediaId }
             val wasHistoryNavigation = navigatingHistory
             navigatingHistory = false
+            val newTrack = queue.getOrNull(index)
             _currentIndex.value = index
-            _currentTrack.value = queue.getOrNull(index)
+            _currentTrack.value = newTrack
             _positionMs.value = 0
+            if (newTrack != null) {
+                val playerDuration = controller?.duration ?: -1L
+                _durationMs.value = if (playerDuration > 0L) {
+                    playerDuration
+                } else {
+                    (newTrack.durationSeconds * 1000L).coerceAtLeast(0L)
+                }
+            } else {
+                _durationMs.value = 0L
+            }
             if (!wasHistoryNavigation && index >= 0) {
                 persistLastTrack(queue[index])
                 pruneUserQueued(index)
+                if (_sleepEndOfTrack.value && (
+                        reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                            reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+                        )
+                ) {
+                    _sleepEndOfTrack.value = false
+                    controller?.pause()
+                    return
+                }
                 recordHistory(index)
                 onTrackPlayed?.invoke(queue[index])
+            } else if (_sleepEndOfTrack.value && (
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                        reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+                    )
+            ) {
+                _sleepEndOfTrack.value = false
+                controller?.pause()
             }
         }
     }
@@ -140,32 +186,57 @@ object PlayerController {
                 PlaybackSettings.DEFAULT_CROSSFADE_SECONDS
             )?.coerceIn(0, PlaybackSettings.MAX_CROSSFADE_SECONDS)
                 ?: PlaybackSettings.DEFAULT_CROSSFADE_SECONDS
-            _recommendationScope = MutableStateFlow(
-                runCatching {
-                    RecommendationScope.valueOf(
-                        prefs?.getString(KEY_RECOMMENDATION_SCOPE, RecommendationScope.ACROSS_COLLECTIONS.name)
-                            ?: RecommendationScope.ACROSS_COLLECTIONS.name
-                    )
-                }.getOrDefault(RecommendationScope.ACROSS_COLLECTIONS)
+            _recommendationScope.value = runCatching {
+                RecommendationScope.valueOf(
+                    prefs?.getString(KEY_RECOMMENDATION_SCOPE, RecommendationScope.ACROSS_COLLECTIONS.name)
+                        ?: RecommendationScope.ACROSS_COLLECTIONS.name
+                )
+            }.getOrDefault(RecommendationScope.ACROSS_COLLECTIONS)
+            _playbackSpeed.value = PlaybackSpeedPolicy.clamp(
+                prefs?.getFloat(KEY_PLAYBACK_SPEED, PlaybackSpeedPolicy.DEFAULT_SPEED)
+                    ?: PlaybackSpeedPolicy.DEFAULT_SPEED
             )
         }
-        if (controller != null) return
+        if (controller != null || connecting) return
+        connecting = true
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
+        connectFuture = future
         future.addListener({
+            connecting = false
+            if (connectFuture !== future) {
+                runCatching {
+                    if (!future.isCancelled) {
+                        future.get().release()
+                    }
+                }
+                return@addListener
+            }
+            connectFuture = null
             try {
-                controller = future.get()
-                controller?.addListener(listener)
-                controller?.repeatMode =
+                val activePlayer = future.get()
+                controller = activePlayer
+                activePlayer.addListener(listener)
+                activePlayer.repeatMode =
                     if (_repeat.value && !onlineCollectionPlayback) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
                 syncShuffleMode()
-                val lastTrack = currentTrackForRestore()
-                controller?.pause()
-                controller?.stop()
-                controller?.clearMediaItems()
-                restoreLastTrack(lastTrack)
+                activePlayer.setPlaybackSpeed(_playbackSpeed.value)
+                val hasActivePlayback = activePlayer.mediaItemCount > 0 && (
+                    activePlayer.isPlaying ||
+                        activePlayer.playbackState == Player.STATE_READY ||
+                        activePlayer.playbackState == Player.STATE_BUFFERING
+                    )
+                if (hasActivePlayback) {
+                    syncQueueFromController(activePlayer)
+                } else {
+                    val lastTrack = currentTrackForRestore()
+                    activePlayer.pause()
+                    activePlayer.stop()
+                    activePlayer.clearMediaItems()
+                    restoreLastTrack(lastTrack)
+                }
                 _isConnected.value = true
-                _isPlaying.value = controller?.isPlaying == true
+                _isPlaying.value = activePlayer.isPlaying
                 startProgressLoop()
                 val pending = pendingPlay
                 pendingPlay = null
@@ -176,7 +247,54 @@ object PlayerController {
         }, MoreExecutors.directExecutor())
     }
 
+    private fun syncQueueFromController(player: MediaController) {
+        val knownById = buildMap<String, Track> {
+            loadLastTrack()?.let { put(it.id, it) }
+            _currentTrack.value?.let { put(it.id, it) }
+            queue.forEach { put(it.id, it) }
+        }
+        val updatedUris = uris.toMutableMap()
+        val reconstructed = (0 until player.mediaItemCount).map { i ->
+            val item = player.getMediaItemAt(i)
+            val id = item.mediaId.ifBlank { "item_$i" }
+            val itemUri = item.localConfiguration?.uri?.toString()
+            if (!itemUri.isNullOrBlank() && updatedUris[id].isNullOrBlank()) {
+                updatedUris[id] = itemUri
+            }
+            val known = knownById[id]
+            val metaTitle = item.mediaMetadata.title?.toString().orEmpty()
+            val metaArtist = item.mediaMetadata.artist?.toString().orEmpty()
+            if (known != null) {
+                known.copy(
+                    title = known.title.ifBlank { metaTitle },
+                    artist = known.artist.ifBlank { metaArtist }
+                )
+            } else {
+                Track(
+                    id = id,
+                    title = metaTitle,
+                    artist = metaArtist,
+                    localPath = itemUri?.takeIf { it.startsWith("/") || it.startsWith("file:") }
+                )
+            }
+        }
+        uris = updatedUris.toMap()
+        queue = reconstructed
+        _queue.value = reconstructed
+        val idx = player.currentMediaItemIndex
+            .takeIf { it in reconstructed.indices }
+            ?: if (reconstructed.isNotEmpty()) 0 else -1
+        _currentIndex.value = idx
+        val current = reconstructed.getOrNull(idx)
+        _currentTrack.value = current
+        _positionMs.value = player.currentPosition.coerceAtLeast(0L)
+        val fallbackDurationMs = ((current?.durationSeconds ?: 0L) * 1000L).coerceAtLeast(0L)
+        _durationMs.value = if (player.duration > 0L) player.duration else fallbackDurationMs
+    }
+
     fun release() {
+        connectFuture = null
+        connecting = false
         controller?.removeListener(listener)
         controller?.release()
         controller = null
@@ -190,6 +308,7 @@ object PlayerController {
         sleepJob?.cancel()
         sleepJob = null
         _sleepRemainingSeconds.value = 0
+        _sleepEndOfTrack.value = false
         val lastTrack = _currentTrack.value
         val savedPositionMs = if (lastTrack != null) {
             persistLastTrack(lastTrack)
@@ -356,9 +475,12 @@ object PlayerController {
     }
 
     private fun pruneUserQueued(currentIndex: Int) {
-        if (currentIndex < 0) return
-        val consumed = queue.take(currentIndex + 1).map { it.id }.toSet()
-        if (consumed.isNotEmpty()) _userQueuedIds.value = _userQueuedIds.value - consumed
+        if (currentIndex < 0 || _userQueuedIds.value.isEmpty()) return
+        _userQueuedIds.value = QueueReorderPolicy.pruneUserQueued(
+            userQueuedIds = _userQueuedIds.value,
+            queueIds = queue.map { it.id },
+            currentIndex = currentIndex
+        )
     }
 
     private fun setQueue(tracks: List<Track>, startIndex: Int, uriFor: (Track) -> String) {
@@ -388,6 +510,7 @@ object PlayerController {
         persistLastTrack(startTrack)
         persistPlaybackPosition(startTrack, resumePositionMs)
         _positionMs.value = resumePositionMs
+        _durationMs.value = (startTrack.durationSeconds * 1000L).coerceAtLeast(0L)
         controller?.let { player ->
             player.setMediaItems(items, safeIndex, resumePositionMs)
             player.prepare()
@@ -406,15 +529,57 @@ object PlayerController {
         )
         .build()
 
-    fun addToQueue(track: Track) {
-        val player = controller ?: return
-        val uri = uris[track.id] ?: track.localPath.orEmpty()
-        if (uri.isBlank()) return
-        player.addMediaItem(mediaItem(track, uri))
+    fun addToQueue(track: Track, resolvedUri: String? = null): Boolean {
+        val player = controller ?: return false
+        val effectiveUri = resolvedUri?.takeIf { it.isNotBlank() }
+            ?: uris[track.id]?.takeIf { it.isNotBlank() }
+            ?: track.localPath.orEmpty()
+        if (effectiveUri.isBlank()) return false
+
+        if (player.mediaItemCount == 0) {
+            val current = _currentTrack.value
+            val currentUri = if (queue.isNotEmpty() && current != null) {
+                uris[current.id]?.takeIf { it.isNotBlank() }
+                    ?: current.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+            } else {
+                null
+            }
+            if (current != null && !currentUri.isNullOrBlank()) {
+                val resumePos = _positionMs.value.coerceAtLeast(0L)
+                pendingResumeTrackId = null
+                pendingResumePositionMs = 0L
+                player.setMediaItem(mediaItem(current, currentUri), resumePos)
+                player.prepare()
+                player.addMediaItem(mediaItem(track, effectiveUri))
+                queue = listOf(current, track)
+                uris = uris + (current.id to currentUri) + (track.id to effectiveUri)
+                _currentIndex.value = 0
+                _currentTrack.value = current
+                _userQueuedIds.value = _userQueuedIds.value + track.id
+                _queue.value = queue
+            } else {
+                pendingResumeTrackId = null
+                pendingResumePositionMs = 0L
+                queue = listOf(track)
+                uris = mapOf(track.id to effectiveUri)
+                _userQueuedIds.value = emptySet()
+                _currentIndex.value = 0
+                _currentTrack.value = track
+                _positionMs.value = 0L
+                _durationMs.value = (track.durationSeconds * 1000L).coerceAtLeast(0L)
+                _queue.value = queue
+                player.setMediaItem(mediaItem(track, effectiveUri))
+                player.prepare()
+            }
+            return true
+        }
+
+        player.addMediaItem(mediaItem(track, effectiveUri))
         queue = queue + track
-        uris = uris + (track.id to uri)
+        uris = uris + (track.id to effectiveUri)
         _userQueuedIds.value = _userQueuedIds.value + track.id
         _queue.value = queue
+        return true
     }
 
     /** Replaces the item directly after the current one, or appends when at the end. */
@@ -444,44 +609,74 @@ object PlayerController {
         player.removeMediaItem(index)
         val newQueue = queue.toMutableList().apply { removeAt(index) }
         queue = newQueue
-        uris = uris.toMutableMap().apply { remove(removed.id) }.toMap()
-        _userQueuedIds.value = _userQueuedIds.value - removed.id
-        _queue.value = queue
-        _currentIndex.value = when {
+        val newCurrent = when {
             queue.isEmpty() -> -1
             index < oldCurrent -> oldCurrent - 1
             index == oldCurrent -> minOf(index, queue.lastIndex)
             else -> oldCurrent
         }
+        val remainingIds = newQueue.map { it.id }
+        if (!QueueReorderPolicy.retainUriOnRemove(remainingIds, removed.id)) {
+            uris = uris - removed.id
+        }
+        if (!QueueReorderPolicy.retainUserQueuedOnRemove(remainingIds, newCurrent, removed.id)) {
+            _userQueuedIds.value = _userQueuedIds.value - removed.id
+        }
+        _queue.value = queue
+        _currentIndex.value = newCurrent
         if (queue.isEmpty()) {
             _currentTrack.value = null
+            _durationMs.value = 0L
+            _positionMs.value = 0L
             player.stop()
         } else if (index == oldCurrent) {
-            _currentTrack.value = queue.getOrNull(_currentIndex.value)
+            val nextTrack = queue.getOrNull(newCurrent)
+            _currentTrack.value = nextTrack
+            _durationMs.value = ((nextTrack?.durationSeconds ?: 0L) * 1000L).coerceAtLeast(0L)
         }
     }
 
     fun moveQueueItem(from: Int, to: Int) {
         val player = controller ?: return
-        if (from !in queue.indices || to !in queue.indices || from == to) return
-        val item = player.getMediaItemAt(from)
-        player.removeMediaItem(from)
-        val adjustedTo = if (from < to) to - 1 else to
-        player.addMediaItem(adjustedTo, item)
-        val newQueue = queue.toMutableList().apply { add(adjustedTo, removeAt(from)) }
-        queue = newQueue
+        if (from !in queue.indices) return
+        val target = to.coerceIn(0, queue.lastIndex)
+        if (from == target) return
+        player.moveMediaItem(from, target)
+        queue = QueueReorderPolicy.move(queue, from, target)
         _queue.value = queue
-        val oldCurrent = _currentIndex.value
-        _currentIndex.value = when {
-            from == oldCurrent -> adjustedTo
-            from < oldCurrent && adjustedTo >= oldCurrent -> oldCurrent - 1
-            from > oldCurrent && adjustedTo <= oldCurrent -> oldCurrent + 1
-            else -> oldCurrent
+        _currentIndex.value = QueueReorderPolicy.moveIndex(_currentIndex.value, from, target)
+    }
+
+    fun clearUpcomingQueue() {
+        val player = controller ?: return
+        val currentIndex = _currentIndex.value
+        if (currentIndex !in queue.indices) return
+        val removeStart = currentIndex + 1
+        if (removeStart >= player.mediaItemCount) return
+        player.removeMediaItems(removeStart, player.mediaItemCount)
+        val newQueue = queue.take(removeStart)
+        val removedTracks = queue.drop(removeStart)
+        val remainingIds = newQueue.map { it.id }
+        val updatedUris = uris.toMutableMap()
+        removedTracks.forEach { removed ->
+            if (!QueueReorderPolicy.retainUriOnRemove(remainingIds, removed.id)) {
+                updatedUris.remove(removed.id)
+            }
         }
+        uris = updatedUris.toMap()
+        queue = newQueue
+        _queue.value = newQueue
+        _userQueuedIds.value = emptySet()
     }
 
     fun playPause() {
-        val player = controller ?: return
+        val player = controller
+        if (player == null) {
+            if (_currentTrack.value != null) {
+                pendingPlay = { playPause() }
+            }
+            return
+        }
         if (player.isPlaying) {
             player.pause()
         } else if (player.mediaItemCount == 0) {
@@ -635,13 +830,50 @@ object PlayerController {
         setRecommendationScope(next)
     }
 
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = PlaybackSpeedPolicy.clamp(speed)
+        _playbackSpeed.value = clamped
+        prefs?.edit()?.putFloat(KEY_PLAYBACK_SPEED, clamped)?.apply()
+        controller?.setPlaybackSpeed(clamped)
+    }
+
     fun setSleepTimer(minutes: Long) {
         sleepJob?.cancel()
+        sleepJob = null
         if (minutes <= 0) {
             _sleepRemainingSeconds.value = 0
+            _sleepEndOfTrack.value = false
             return
         }
-        var remaining = minutes * 60
+        _sleepEndOfTrack.value = false
+        startSleepCountdown(minutes * 60)
+    }
+
+    fun setSleepAtEndOfTrack(enabled: Boolean) {
+        if (enabled) {
+            sleepJob?.cancel()
+            sleepJob = null
+            _sleepRemainingSeconds.value = 0L
+            _sleepEndOfTrack.value = true
+        } else {
+            _sleepEndOfTrack.value = false
+        }
+    }
+
+    fun extendSleepTimer(minutes: Long) {
+        if (minutes <= 0L) return
+        _sleepEndOfTrack.value = false
+        val newTotalSeconds = _sleepRemainingSeconds.value.coerceAtLeast(0L) + minutes * 60L
+        startSleepCountdown(newTotalSeconds)
+    }
+
+    private fun startSleepCountdown(totalSeconds: Long) {
+        sleepJob?.cancel()
+        if (totalSeconds <= 0L) {
+            _sleepRemainingSeconds.value = 0L
+            return
+        }
+        var remaining = totalSeconds
         _sleepRemainingSeconds.value = remaining
         sleepJob = scope.launch {
             while (remaining > 0) {
@@ -667,8 +899,10 @@ object PlayerController {
     private fun syncProgress(player: Player) {
         if (player.mediaItemCount == 0) return
         _positionMs.value = player.currentPosition.coerceAtLeast(0)
-        _durationMs.value = player.duration.coerceAtLeast(0)
-        val track = _currentTrack.value ?: return
+        val track = _currentTrack.value
+        val fallbackDurationMs = ((track?.durationSeconds ?: 0L) * 1000L).coerceAtLeast(0L)
+        _durationMs.value = if (player.duration > 0L) player.duration else fallbackDurationMs
+        if (track == null) return
         if (player.currentMediaItem?.mediaId != track.id) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastPositionPersistedAtMs >= POSITION_PERSIST_INTERVAL_MS) {
@@ -678,6 +912,7 @@ object PlayerController {
 
     private const val KEY_REPEAT = "repeat_playlist"
     private const val KEY_RECOMMENDATION_SCOPE = "recommendation_scope"
+    private const val KEY_PLAYBACK_SPEED = "playback_speed"
     private const val KEY_LAST_TRACK = "last_played_track"
     private const val KEY_LAST_POSITION_TRACK_ID = "last_played_track_position_id"
     private const val KEY_LAST_POSITION_MS = "last_played_track_position_ms"

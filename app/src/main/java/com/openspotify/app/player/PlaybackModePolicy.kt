@@ -1,6 +1,11 @@
 package com.openspotify.app.player
 
 import com.openspotify.app.data.model.Track
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 internal object PlaybackModePolicy {
     enum class NextAction {
@@ -40,18 +45,35 @@ internal object PlaybackModePolicy {
         tracks: List<Track>,
         localUris: Map<String, String>,
         offlineOnly: Boolean,
+        maxConcurrency: Int = 4,
         resolveRemote: suspend (Track) -> String
     ): Map<String, String>? {
-        val result = mutableMapOf<String, String>()
-        for (track in tracks) {
-            val localUri = localUris[track.id]?.takeIf { it.isNotBlank() }
-            if (localUri != null) {
-                result[track.id] = localUri
-            } else {
-                if (offlineOnly) return null
-                result[track.id] = resolveRemote(track)
+        if (tracks.isEmpty()) return emptyMap()
+        if (offlineOnly && tracks.any { localUris[it.id].isNullOrBlank() }) {
+            return null
+        }
+        val remoteTracks = tracks
+            .filter { localUris[it.id].isNullOrBlank() }
+            .distinctBy { it.id }
+        val remoteUris = if (remoteTracks.isEmpty()) {
+            emptyMap()
+        } else {
+            val semaphore = Semaphore(maxConcurrency.coerceAtLeast(1))
+            coroutineScope {
+                remoteTracks.map { track ->
+                    async {
+                        semaphore.withPermit {
+                            track.id to resolveRemote(track)
+                        }
+                    }
+                }.awaitAll().toMap()
             }
         }
-        return result
+        val ordered = LinkedHashMap<String, String>(tracks.size)
+        for (track in tracks) {
+            val localUri = localUris[track.id]?.takeIf { it.isNotBlank() }
+            ordered[track.id] = localUri ?: remoteUris.getValue(track.id)
+        }
+        return ordered
     }
 }

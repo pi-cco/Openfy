@@ -7,6 +7,8 @@ import android.os.Build
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -41,12 +43,16 @@ class PlaybackService : MediaLibraryService() {
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
-        player.addListener(object : androidx.media3.common.Player.Listener {
+        player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(
-                mediaItem: androidx.media3.common.MediaItem?,
+                mediaItem: MediaItem?,
                 reason: Int
             ) {
-                fadeInStartPositionMs = player.currentPosition
+                fadeInStartPositionMs = when (reason) {
+                    Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+                    Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT -> 0L
+                    else -> player.currentPosition.coerceAtLeast(0L)
+                }
             }
         })
         mediaSession = MediaLibrarySession.Builder(this, player, object : MediaLibrarySession.Callback {}).build()
@@ -57,14 +63,14 @@ class PlaybackService : MediaLibraryService() {
                     PlaybackSettings.KEY_CROSSFADE_SECONDS,
                     PlaybackSettings.DEFAULT_CROSSFADE_SECONDS
                 ).coerceIn(0, PlaybackSettings.MAX_CROSSFADE_SECONDS) * 1000L
-                if (fadeMs == 0L) {
+                if (fadeMs == 0L || player.playbackState == Player.STATE_IDLE) {
                     player.volume = 1f
                     fadeInStartPositionMs = null
-                } else if (player.playbackState != androidx.media3.common.Player.STATE_IDLE) {
+                } else {
                     val positionMs = player.currentPosition.coerceAtLeast(0)
                     val durationMs = player.duration
                     val canFadeOut = player.hasNextMediaItem() ||
-                        player.repeatMode != androidx.media3.common.Player.REPEAT_MODE_OFF
+                        player.repeatMode != Player.REPEAT_MODE_OFF
                     val fadeOutGain = TrackFade.fadeOutGain(
                         positionMs = positionMs,
                         durationMs = durationMs,
@@ -73,7 +79,12 @@ class PlaybackService : MediaLibraryService() {
                     )
                     val fadeStart = fadeInStartPositionMs
                     val fadeInGain = if (fadeStart != null) {
-                        TrackFade.fadeInGain(positionMs, fadeStart, fadeMs)
+                        if (positionMs < fadeStart) {
+                            fadeInStartPositionMs = null
+                            1f
+                        } else {
+                            TrackFade.fadeInGain(positionMs, fadeStart, fadeMs)
+                        }
                     } else {
                         1f
                     }
