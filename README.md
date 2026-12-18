@@ -8,14 +8,16 @@ A personal, sideloaded Android 8+ (API 26+) music app inspired by Spotify's core
 
 - Spotify-style dark UI: bottom navigation, persistent mini player, full player screen.
 - Mini player shows artwork, title and artist, with favorite, previous, play/pause and next controls. Tap it to open the full player.
+- Playback controls include shuffle, repeat, global shuffle, a configurable crossfade, queue management, sleep timer, and resume position after restart.
+- The audio-output control opens Android's output switcher where supported, with Bluetooth settings as a fallback.
 - In-app YouTube search (NewPipeExtractor, no official API key).
 - Recent searches are remembered and can be reused or cleared.
 - Streaming uses a public Invidious JSON API to resolve a direct audio stream, then caches it temporarily. Nothing is saved permanently for streaming.
 - Download selected tracks as real audio files via automatic provider fallback.
 - Offline library grouped by **All / Artists / Genres / Favorites / Recent**.
+- Artist pages show artist artwork and online albums that are not already downloaded. Catalogs are cached for seven days and can be refreshed manually.
 - Favorite toggle works for streamed and downloaded tracks and is persisted.
 - Editable genre per downloaded track.
-- Queue, play from queue, shuffle, seek, sleep timer.
 - Background playback with MediaSession notification controls.
 
 ## Audio pipeline
@@ -61,10 +63,12 @@ Test checklist:
 1. Search for a copyright-free song; confirm results and recent-search chip.
 2. Tap play on one result; confirm mini player and notification controls.
 3. Use favorite, previous, play/pause and next directly in the mini player.
-4. Tap the mini player to open the full player; test seek, shuffle, queue tap and sleep timer.
+4. Tap the mini player to open the full player; test seek, shuffle/repeat, queue tap, crossfade and sleep timer.
 5. Select 2 results and Download; confirm files appear in Library.
 6. In Library, check Artists/Genres/Favorites/Recent tabs; set a genre and favorite a track.
-7. Force-stop the app and reopen; confirm downloads and search history remain.
+7. Open an artist page; confirm downloaded albums are excluded, refresh the online album catalog, and try downloading one.
+8. Select an audio output and confirm Android routes playback to it.
+9. Force-stop the app during playback and reopen; confirm the same track resumes near its saved position.
 
 Downloads are stored in the app-owned directory:
 `Android\data\com.openspotify.app\files\Music\OpenSpotify`. No storage permission is required.
@@ -72,6 +76,7 @@ Downloads are stored in the app-owned directory:
 ## Notes
 
 - YouTube titles/artists are best-effort because YouTube metadata is messy.
+- Artist album discovery combines exact-matching YouTube channels with YouTube Music artist album shelves and artist-credited search results. The service endpoints are undocumented and may change; catalog refresh is available from the artist page.
 - Provider endpoints can break; swap them in `data/convert/ProviderConfig.kt`.
 - Search history, downloads and favorites use Room DB v3 with migrations from v1/v2.
-- No Android device was connected during the initial build environment; install/runtime testing is done on your connected device.
+- Run `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug` to execute unit tests and build the debug APK.
