@@ -1,8 +1,8 @@
 package com.openspotify.app.data.search
 
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request as OkRequest
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Response
@@ -31,9 +31,10 @@ class NewPipeDownloader : Downloader() {
         }
         builder.method(request.httpMethod(), body)
 
-        val response = client.newCall(builder.build()).execute()
-        val responseBody = response.body?.string().orEmpty()
-        val headers = response.headers.toMultimap()
-        return Response(response.code, response.message, headers, responseBody, request.url())
+        return client.newCall(builder.build()).execute().use { response ->
+            val responseBody = response.body?.string().orEmpty()
+            val headers = response.headers.toMultimap()
+            Response(response.code, response.message, headers, responseBody, request.url())
+        }
     }
 }

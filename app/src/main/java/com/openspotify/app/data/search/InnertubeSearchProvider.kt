@@ -16,12 +16,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
-import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.util.concurrent.TimeUnit
@@ -60,9 +58,13 @@ class InnertubeSearchProvider : SearchProvider {
         if (all.isNotEmpty()) {
             all.distinctBy { it.key }.take(limit * 4)
         } else {
-            val oldTracks = runCatching { fallback.search(query, limit) }.getOrDefault(emptyList())
-            val oldCollections = runCatching { fallback.collections(query, limit) }.getOrDefault(emptyList())
-            oldTracks.map { it.toItem() } + oldCollections.map { it.toItem() }
+            try {
+                fallback.searchItems(query, limit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
         }
     }
 
@@ -173,7 +175,7 @@ class InnertubeSearchProvider : SearchProvider {
                 val info = ChannelTabInfo.getInfo(extractor)
                 all.addAll(info.relatedItems.orEmpty().filterIsInstance<StreamInfoItem>())
                 var page: Page? = info.nextPage
-                val handler = extractor.linkHandler as ListLinkHandler
+                val handler = extractor.linkHandler
                 while (page != null && all.size < limit) {
                     val more = ChannelTabInfo.getMoreItems(service, handler, page)
                     all.addAll(more.items.filterIsInstance<StreamInfoItem>())
@@ -254,13 +256,14 @@ class InnertubeSearchProvider : SearchProvider {
             .addHeader("Content-Type", "application/json")
             .post(body.toString().toRequestBody())
             .build()
-        val response = client.newCall(request).execute()
-        val text = response.body?.string().orEmpty()
-        if (!response.isSuccessful) throw IllegalStateException("Innertube HTTP ${response.code}")
-        return JSONObject(text)
+        return client.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful) throw IllegalStateException("Innertube HTTP ${response.code}")
+            JSONObject(text)
+        }
     }
 
-    private fun parseMusicItem(item: JSONObject, kind: SearchItemKind): SearchItem? {
+    internal fun parseMusicItem(item: JSONObject, kind: SearchItemKind): SearchItem? {
         val flex = item.optJSONArray("flexColumns") ?: return null
         val title = flexColumnText(flex, 0)
         if (title.isBlank()) return null
@@ -285,7 +288,17 @@ class InnertubeSearchProvider : SearchProvider {
                 thumbnailUrl = artwork ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg",
                 sourceUrl = "https://www.youtube.com/watch?v=$id"
             )
-            return SearchItem(id, kind, cleanTitle, subtitle, track.thumbnailUrl, track.durationSeconds, track, null)
+            return SearchItem(
+                id = id,
+                kind = kind,
+                title = cleanTitle,
+                subtitle = subtitle,
+                thumbnailUrl = track.thumbnailUrl,
+                durationSeconds = track.durationSeconds,
+                track = track,
+                collection = null,
+                publishedTime = publishedFromSubtitle(subtitle)
+            )
         }
 
         val id = albumPlaylistId(item).takeIf { it.isNotBlank() }
@@ -392,14 +405,6 @@ class InnertubeSearchProvider : SearchProvider {
         return parts.firstOrNull { !it.equals("Video", true) && !it.equals("Song", true) }.orEmpty()
     }
 
-    private fun publishedFromSubtitle(subtitle: String): String? {
-        val parts = subtitle.split("•", "·", "|").map { it.trim() }.filter { it.isNotEmpty() }
-        val rel = parts.firstOrNull { p -> p.matches(Regex("(?i).*\\b(ago|day|week|month|year|hour|minute|today|yesterday)\\b.*")) && !p.matches(Regex("\\d+:\\d+")) }
-        if (rel != null) return rel
-        val year = parts.firstOrNull { p -> p.matches(Regex("(19|20)\\d{2}")) && !p.matches(Regex("\\d+:\\d+")) }
-        return year
-    }
-
     private fun parseDuration(subtitle: String): Long {
         val match = Regex("""(\d+):(\d{2})""").find(subtitle)
         val minutes = match?.groupValues?.get(1)?.toLongOrNull() ?: return 0
@@ -467,29 +472,6 @@ class InnertubeSearchProvider : SearchProvider {
         )
     }
 
-    private fun Track.toItem() = SearchItem(
-        id = id,
-        kind = SearchItemKind.SONG,
-        title = displayTitle,
-        subtitle = displayArtist,
-        thumbnailUrl = thumbnailUrl,
-        durationSeconds = durationSeconds,
-        track = this
-    )
-
-    private fun SearchCollection.toItem() = SearchItem(
-        id = id,
-        kind = when (kind) {
-            CollectionKind.ALBUM -> SearchItemKind.ALBUM
-            CollectionKind.ARTIST -> SearchItemKind.ARTIST
-            CollectionKind.PLAYLIST -> SearchItemKind.PLAYLIST
-        },
-        title = title,
-        subtitle = subtitle,
-        thumbnailUrl = thumbnailUrl,
-        collection = this
-    )
-
     companion object {
         private val DEEZER_ALBUM_ID = Regex("""https://api\.deezer\.com/album/(\d+)(?:$|[?#])""")
         private const val INNERTUBE_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
@@ -497,5 +479,21 @@ class InnertubeSearchProvider : SearchProvider {
         private const val ALBUM_FILTER = "EgIQAg%3D%3D"
         private const val ARTIST_FILTER = "EgIQAg%3D%3D"
         private const val PLAYLIST_FILTER = "EgIQAw%3D%3D"
+
+        private val RELATIVE_AGE_REGEX = Regex(
+            """^(?:streamed\s+)?\d+\s+(?:second|minute|hour|day|week|month|year)s?\s+ago$""",
+            RegexOption.IGNORE_CASE
+        )
+        private val YEAR_REGEX = Regex("""^(19|20)\d{2}$""")
+
+        internal fun publishedFromSubtitle(subtitle: String?): String? {
+            if (subtitle.isNullOrBlank()) return null
+            val parts = subtitle.split("•", "·", "|").map { it.trim() }.filter { it.isNotEmpty() }
+            if (parts.isEmpty()) return null
+            val ageCandidates = if (parts.size > 1) parts.drop(1) else parts
+            val rel = ageCandidates.firstOrNull { RELATIVE_AGE_REGEX.matches(it) }
+            if (rel != null) return rel
+            return parts.drop(1).firstOrNull { YEAR_REGEX.matches(it) }
+        }
     }
 }

@@ -1,6 +1,7 @@
 package com.openspotify.app.data.metadata
 
 import com.openspotify.app.data.model.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -45,8 +46,8 @@ class MetadataEnricher {
             .filter { !isPlaceholder(it) }
             .joinToString(" ")
             .ifBlank { track.displayTitle }
-        val artwork = runCatching { fromItunes(query, track).artwork }.getOrNull()
-            ?: runCatching { fromDeezer(query, track).artwork }.getOrNull()
+        val artwork = safeCall { fromItunes(query, track).artwork }
+            ?: safeCall { fromDeezer(query, track).artwork }
             ?: upscaleYouTube(track.thumbnailUrl)
         if (!artwork.isNullOrBlank()) artworkCache[key] = artwork
         artwork?.takeIf { it.isNotBlank() }
@@ -72,9 +73,9 @@ class MetadataEnricher {
             .filter { !isPlaceholder(it) }
             .joinToString(" ")
             .ifBlank { track.displayTitle }
-        val result = runCatching { fromItunes(query, track) }.getOrNull()
+        val result = safeCall { fromItunes(query, track) }
             ?.takeIf { it.hasUsefulData() }
-            ?: runCatching { fromDeezer(query, track) }.getOrNull()
+            ?: safeCall { fromDeezer(query, track) }
             ?: TrackMetadata()
         cache[key] = result
         return result
@@ -137,10 +138,10 @@ class MetadataEnricher {
             ?.optJSONObject(0)?.optString("name")?.takeIf { it.isNotBlank() }
         val albumId = album?.optString("id")
         if (genre.isNullOrBlank() && !albumId.isNullOrBlank()) {
-            genre = runCatching {
+            genre = safeCall {
                 val albumRoot = JSONObject(get("https://api.deezer.com/album/$albumId"))
                 albumRoot.optJSONArray("genres")?.optJSONObject(0)?.optString("name")?.takeIf { it.isNotBlank() }
-            }.getOrNull()
+            }
         }
         return TrackMetadata(
             artist = item.optJSONObject("artist")?.optString("name")?.takeIf { it.isNotBlank() },
@@ -151,9 +152,19 @@ class MetadataEnricher {
     }
 
     private fun get(url: String): String {
-        val response = client.newCall(Request.Builder().url(url).header("User-Agent", "OpenSpotify/1.0").build()).execute()
-        if (!response.isSuccessful) throw IllegalStateException("HTTP ${response.code}")
-        return response.body?.string().orEmpty()
+        val request = Request.Builder().url(url).header("User-Agent", "OpenSpotify/1.0").build()
+        return client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IllegalStateException("HTTP ${response.code}")
+            response.body?.string().orEmpty()
+        }
+    }
+
+    private inline fun <T> safeCall(block: () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 
     private fun score(sourceTitle: String, sourceArtist: String, candidateTitle: String, candidateArtist: String): Double {

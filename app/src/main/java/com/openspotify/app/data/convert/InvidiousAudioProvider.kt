@@ -83,12 +83,13 @@ class InvidiousAudioProvider(
             .addHeader("User-Agent", "OpenSpotify/1.0")
             .get()
             .build()
-        val response = client.newCall(request).execute()
-        val text = response.body?.string().orEmpty()
-        if (!response.isSuccessful) throw ConvertException("$name HTTP ${response.code}: ${text.take(160)}")
-        return runCatching { JSONObject(text).optJSONArray(field) }
-            .getOrDefault(JSONArray())
-            ?: JSONArray()
+        return client.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful) throw ConvertException("$name HTTP ${response.code}: ${text.take(160)}")
+            runCatching { JSONObject(text).optJSONArray(field) }
+                .getOrDefault(JSONArray())
+                ?: JSONArray()
+        }
     }
 
     private fun proxy(url: String): String {

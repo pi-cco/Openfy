@@ -1,6 +1,7 @@
 package com.openspotify.app.data.convert
 
 import com.openspotify.app.data.model.ProviderStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -23,6 +24,8 @@ class FallbackConvertProvider(private val providers: List<ConvertProvider>) {
                     lastStatuses = statuses.toList()
                 }
                 return result to statuses
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 statuses.add(ProviderStatus(provider.name, false, e.message ?: "failed"))
             }

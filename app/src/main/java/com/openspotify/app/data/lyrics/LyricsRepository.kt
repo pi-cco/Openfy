@@ -2,6 +2,7 @@ package com.openspotify.app.data.lyrics
 
 import com.openspotify.app.data.model.LyricLine
 import com.openspotify.app.data.model.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
@@ -16,8 +17,43 @@ data class LyricsData(
     val timed: Boolean
 )
 
+object LrcParser {
+    private val TAG = Regex("\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?\\]")
+
+    fun parseLrc(raw: String): List<LyricLine> {
+        val lines = mutableListOf<LyricLine>()
+        raw.lineSequence().forEach lineLoop@{ source ->
+            val tags = TAG.findAll(source).toList()
+            if (tags.isEmpty()) return@lineLoop
+            val text = TAG.replace(source, "").trim()
+            if (text.isBlank()) return@lineLoop
+            tags.forEach tagLoop@{ tag ->
+                val minutes = tag.groupValues[1].toLongOrNull() ?: return@tagLoop
+                val seconds = tag.groupValues[2].toLongOrNull() ?: return@tagLoop
+                val fraction = tag.groupValues[3].ifBlank { "0" }.padEnd(3, '0').take(3).toLongOrNull() ?: 0
+                lines += LyricLine(minutes * 60_000 + seconds * 1_000 + fraction, text)
+            }
+        }
+        return lines.sortedBy { it.timeMs }
+    }
+
+    fun parsePlain(raw: String): List<LyricLine> =
+        raw.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .map { LyricLine(0L, it) }
+            .toList()
+
+    fun activeLineIndex(lines: List<LyricLine>, positionMs: Long): Int {
+        if (lines.isEmpty() || positionMs < 0L) return -1
+        return lines.indexOfLast { it.timeMs <= positionMs }
+    }
+}
+
 /** Fetches synced lyrics from the open LRCLIB API. No API key or login needed. */
-class LyricsRepository {
+class LyricsRepository(
+    private val requestExecutor: ((Request) -> String?)? = null
+) {
     private val client = OkHttpClient.Builder()
         .callTimeout(12, TimeUnit.SECONDS)
         .build()
@@ -61,13 +97,18 @@ class LyricsRepository {
             val data = chosen?.let(::toLyricsData) ?: LyricsData(emptyList(), false)
             if (data.lines.isNotEmpty()) cache[key] = data else missing += key
             Result.success(data)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
 
-    private fun execute(request: Request): String? = client.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) null else response.body?.string()
+    private fun execute(request: Request): String? {
+        requestExecutor?.let { return it(request) }
+        return client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) null else response.body?.string()
+        }
     }
 
     /** LRCLIB get needs an exact duration match; search recovers near matches. */
@@ -114,8 +155,8 @@ class LyricsRepository {
         val synced = json.optString("syncedLyrics").orEmpty()
         val plain = json.optString("plainLyrics").orEmpty()
         return when {
-            synced.isNotBlank() -> LyricsData(parseLrc(synced), true)
-            plain.isNotBlank() -> LyricsData(parsePlain(plain), false)
+            synced.isNotBlank() -> LyricsData(LrcParser.parseLrc(synced), true)
+            plain.isNotBlank() -> LyricsData(LrcParser.parsePlain(plain), false)
             else -> LyricsData(emptyList(), false)
         }
     }
@@ -135,32 +176,4 @@ class LyricsRepository {
         .replace(Regex("[^a-z0-9 ]"), " ")
         .replace("\\s+".toRegex(), " ")
         .trim()
-
-    private fun parseLrc(raw: String): List<LyricLine> {
-        val lines = mutableListOf<LyricLine>()
-        raw.lineSequence().forEach lineLoop@{ source ->
-            val tags = TAG.findAll(source).toList()
-            if (tags.isEmpty()) return@lineLoop
-            val text = TAG.replace(source, "").trim()
-            if (text.isBlank()) return@lineLoop
-            tags.forEach tagLoop@{ tag ->
-                val minutes = tag.groupValues[1].toLongOrNull() ?: return@tagLoop
-                val seconds = tag.groupValues[2].toLongOrNull() ?: return@tagLoop
-                val fraction = tag.groupValues[3].ifBlank { "0" }.padEnd(3, '0').take(3).toLongOrNull() ?: 0
-                lines += LyricLine(minutes * 60_000 + seconds * 1_000 + fraction, text)
-            }
-        }
-        return lines.sortedBy { it.timeMs }
-    }
-
-    private fun parsePlain(raw: String): List<LyricLine> =
-        raw.lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .map { LyricLine(0L, it) }
-            .toList()
-
-    private companion object {
-        val TAG = Regex("\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?\\]")
-    }
 }
