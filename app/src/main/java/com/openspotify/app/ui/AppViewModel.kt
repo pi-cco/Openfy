@@ -35,6 +35,8 @@ import com.openspotify.app.data.model.SearchItem
 import com.openspotify.app.data.model.StreamingQuality
 import com.openspotify.app.data.model.Track
 import com.openspotify.app.data.search.InnertubeSearchProvider
+import com.openspotify.app.data.search.CollectionTrackMetadataStore
+import com.openspotify.app.data.search.CollectionTrackSnapshot
 import com.openspotify.app.data.search.SearchProvider
 import com.openspotify.app.player.PlaybackModePolicy
 import com.openspotify.app.player.PlayerController
@@ -89,6 +91,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val artistArtworkRepository = ArtistArtworkRepository(app.filesDir, searchProvider)
     private val artistAlbumCatalogStore = ArtistAlbumCatalogStore(
         app.getSharedPreferences("artist_album_catalog", Context.MODE_PRIVATE)
+    )
+    private val collectionTrackMetadataStore = CollectionTrackMetadataStore(
+        app.getSharedPreferences("collection_track_metadata", Context.MODE_PRIVATE)
     )
     private val downloads = DownloadManager(app.applicationContext)
     private val metadata = MetadataEnricher()
@@ -632,13 +637,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun playCollection(collection: SearchCollection) {
         viewModelScope.launch {
             try {
-                val tracks = withContext(Dispatchers.IO) { searchProvider.collectionTracks(collection) }
+                val tracks = loadCollectionTracks(collection)
                 if (tracks.isEmpty()) {
                     _messageIsError.value = true
                     _message.value = "No songs found in this collection."
                     return@launch
                 }
                 playMixed(tracks, false)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _messageIsError.value = true
                 _message.value = e.message ?: "Could not play collection"
@@ -653,7 +660,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _collectionLoading.value = true
         collectionLoadJob = viewModelScope.launch {
             try {
-                val tracks = withContext(Dispatchers.IO) { searchProvider.collectionTracks(collection) }
+                val cached = withContext(Dispatchers.IO) {
+                    collectionTrackMetadataStore.load(collection.id)
+                }
+                if (_openCollection.value?.id == collection.id && cached != null) {
+                    _collectionTracks.value = cached.tracks
+                }
+                val tracks = loadCollectionTracks(collection, cached)
                 if (_openCollection.value?.id == collection.id) _collectionTracks.value = tracks
             } catch (e: CancellationException) {
                 throw e
@@ -663,6 +676,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 if (_openCollection.value?.id == collection.id) _collectionLoading.value = false
             }
+        }
+    }
+
+    private suspend fun loadCollectionTracks(
+        collection: SearchCollection,
+        cachedSnapshot: CollectionTrackSnapshot? = null
+    ): List<Track> = withContext(Dispatchers.IO) {
+        val cached = cachedSnapshot ?: collectionTrackMetadataStore.load(collection.id)
+        if (!collectionTrackMetadataStore.shouldRefresh(cached, System.currentTimeMillis())) {
+            return@withContext cached?.tracks.orEmpty()
+        }
+        try {
+            val tracks = searchProvider.collectionTracks(collection)
+            if (tracks.isNotEmpty()) {
+                collectionTrackMetadataStore.save(
+                    collection.id,
+                    CollectionTrackSnapshot(System.currentTimeMillis(), tracks)
+                )
+                tracks
+            } else {
+                cached?.tracks.orEmpty()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (cached == null) throw e
+            android.util.Log.w("OpenfyCollectionTracks", "Using cached tracks for ${collection.title}", e)
+            cached.tracks
         }
     }
 
@@ -1081,13 +1122,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             try {
-                val tracks = withContext(Dispatchers.IO) { searchProvider.collectionTracks(collection) }
+                val tracks = loadCollectionTracks(collection)
                 if (tracks.isEmpty()) {
                     _messageIsError.value = true
                     _message.value = "No songs to download."
                     return@launch
                 }
                 downloadTracks("Download ${collection.title}", tracks)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _messageIsError.value = true
                 _message.value = e.message ?: "Could not download collection"

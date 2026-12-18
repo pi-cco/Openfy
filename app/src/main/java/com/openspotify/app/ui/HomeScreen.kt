@@ -513,6 +513,7 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
     }
     val artistKey = artistName.trim().lowercase(java.util.Locale.ROOT)
     val catalog = artistAlbumCatalogs[artistKey]
+    var showAllOnlineAlbums by remember(artistKey) { mutableStateOf(false) }
     val downloadedTrackIds = remember(tracks) { tracks.mapTo(mutableSetOf()) { it.id } }
     val downloadingTrackIds = remember(downloadQueue) {
         downloadQueue.filter { it.state == DownloadState.QUEUED || it.state == DownloadState.DOWNLOADING }
@@ -524,11 +525,16 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
             .toList()
             .sortedBy { (name, _) -> name.lowercase() }
     }
-    val availableOnlineAlbums = remember(catalog, albums) {
+    val allNotDownloadedAlbums = remember(catalog, albums) {
         ArtistAlbumCatalogPolicy.notDownloaded(
             catalog?.albums.orEmpty(),
-            albums.mapTo(mutableSetOf()) { it.first }
+            albums.mapTo(mutableSetOf()) { it.first },
+            limit = Int.MAX_VALUE
         )
+    }
+    val availableOnlineAlbums = remember(allNotDownloadedAlbums, showAllOnlineAlbums) {
+        if (showAllOnlineAlbums) allNotDownloadedAlbums
+        else allNotDownloadedAlbums.take(ArtistAlbumCatalogPolicy.MAX_DISPLAYED_ONLINE_ALBUMS)
     }
     val albumCards = remember(albums) {
         albums.map { (albumName, albumTracks) ->
@@ -646,6 +652,11 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f)
                         )
+                        if (allNotDownloadedAlbums.size > ArtistAlbumCatalogPolicy.MAX_DISPLAYED_ONLINE_ALBUMS) {
+                            TextButton(onClick = { showAllOnlineAlbums = !showAllOnlineAlbums }) {
+                                Text(if (showAllOnlineAlbums) "Show less" else "Load all")
+                            }
+                        }
                         if (artistKey in artistAlbumCatalogLoading) {
                             CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
                         } else {

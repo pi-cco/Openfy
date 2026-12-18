@@ -2,6 +2,7 @@ package com.openspotify.app.data.search
 
 import android.util.Log
 import com.openspotify.app.data.artist.ArtistAlbumCatalogPolicy
+import com.openspotify.app.data.artist.DeezerArtistAlbumSource
 import com.openspotify.app.data.model.CollectionKind
 import com.openspotify.app.data.model.SearchCollection
 import com.openspotify.app.data.model.SearchItem
@@ -33,6 +34,7 @@ import java.util.concurrent.TimeUnit
 class InnertubeSearchProvider : SearchProvider {
     private val client = OkHttpClient.Builder().callTimeout(35, TimeUnit.SECONDS).build()
     private val fallback = YouTubeSearchProvider()
+    private val discographySource = DeezerArtistAlbumSource()
 
     override suspend fun searchItems(query: String, limit: Int): List<SearchItem> = withContext(Dispatchers.IO) {
         suspend fun raw(label: String, block: suspend () -> List<JSONObject>): List<JSONObject> = try {
@@ -94,19 +96,64 @@ class InnertubeSearchProvider : SearchProvider {
             emptyList()
         }
         val matchingSearchAlbums = ArtistAlbumCatalogPolicy.creditedSearchAlbums(artistName, searchAlbums)
-        if (channelAlbums.isEmpty() && matchingSearchAlbums.isEmpty()) {
+        val referenceAlbums = try {
+            discographySource.albums(artistName, limit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("InnertubeSearch", "Deezer discography failed for $artistName: ${e.message}")
+            emptyList()
+        }
+        val deezerAlbums = referenceAlbums.map { reference ->
+            SearchCollection(
+                id = "deezer:${reference.id}",
+                title = reference.title,
+                subtitle = artistName,
+                kind = CollectionKind.ALBUM,
+                thumbnailUrl = reference.thumbnailUrl,
+                sourceUrl = "https://api.deezer.com/album/${reference.id}"
+            )
+        }
+        if (channelAlbums.isEmpty() && matchingSearchAlbums.isEmpty() && deezerAlbums.isEmpty()) {
             if (channelFailure != null && searchFailure != null) {
                 throw IllegalStateException("Could not discover albums for $artistName", channelFailure)
             }
             if (channelFailure != null) throw channelFailure
             if (searchFailure != null) throw searchFailure
         }
-        (ArtistAlbumCatalogPolicy.forArtist(artistName, channelAlbums) + matchingSearchAlbums)
-            .distinctBy { it.id }
-            .take(limit)
+        val merged = mutableListOf<SearchCollection>()
+        (deezerAlbums + ArtistAlbumCatalogPolicy.forArtist(artistName, channelAlbums) + matchingSearchAlbums)
+            .forEach { album ->
+                if (merged.none { ArtistAlbumCatalogPolicy.sameAlbumTitle(it.title, album.title) }) {
+                    merged += album
+                }
+            }
+        merged.take(limit)
     }
 
     override suspend fun collectionTracks(item: SearchCollection, limit: Int): List<Track> = withContext(Dispatchers.IO) {
+        val deezerAlbumId = DEEZER_ALBUM_ID.find(item.sourceUrl.orEmpty())?.groupValues?.get(1)?.toLongOrNull()
+        if (deezerAlbumId != null) {
+            val albumArtist = item.subtitle
+            return@withContext discographySource.tracks(deezerAlbumId, limit).mapNotNull { deezerTrack ->
+                val expectedArtist = deezerTrack.artistName.ifBlank { albumArtist }
+                val query = "$expectedArtist ${deezerTrack.title}"
+                fun matches(result: Track): Boolean =
+                    ArtistAlbumCatalogPolicy.sameAlbumTitle(result.title, deezerTrack.title) &&
+                        (
+                            ArtistAlbumCatalogPolicy.matchesArtistChannel(albumArtist, result.artist) ||
+                                ArtistAlbumCatalogPolicy.matchesArtistChannel(expectedArtist, result.artist)
+                            )
+                val matchedTrack = search(query, 12).firstOrNull(::matches)
+                    ?: fallback.search(query, 12).firstOrNull(::matches)
+                    ?: return@mapNotNull null
+                matchedTrack.copy(
+                    album = item.title,
+                    durationSeconds = deezerTrack.durationSeconds.takeIf { it > 0 }?.toLong()
+                        ?: matchedTrack.durationSeconds
+                )
+            }
+        }
         val service = ServiceList.YouTube
         val all = mutableListOf<StreamInfoItem>()
         when (item.kind) {
@@ -444,6 +491,7 @@ class InnertubeSearchProvider : SearchProvider {
     )
 
     companion object {
+        private val DEEZER_ALBUM_ID = Regex("""https://api\.deezer\.com/album/(\d+)(?:$|[?#])""")
         private const val INNERTUBE_KEY = ""
         private const val SONG_FILTER = "EgIQAQ%3D%3D"
         private const val ALBUM_FILTER = "EgIQAg%3D%3D"

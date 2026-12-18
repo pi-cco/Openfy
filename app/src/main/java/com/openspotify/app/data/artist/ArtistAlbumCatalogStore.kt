@@ -62,6 +62,6 @@ class ArtistAlbumCatalogStore(private val preferences: SharedPreferences) {
         val normalized = artistName.trim().lowercase(Locale.ROOT).toByteArray(Charsets.UTF_8)
         val digest = MessageDigest.getInstance("SHA-256").digest(normalized)
             .joinToString("") { byte -> "%02x".format(byte) }
-        return "artist_album_catalog_v2_$digest"
+        return "artist_album_catalog_v3_$digest"
     }
 }

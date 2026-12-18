@@ -15,7 +15,7 @@ A personal, sideloaded Android 8+ (API 26+) music app inspired by Spotify's core
 - Streaming uses a public Invidious JSON API to resolve a direct audio stream, then caches it temporarily. Nothing is saved permanently for streaming.
 - Download selected tracks as real audio files via automatic provider fallback.
 - Offline library grouped by **All / Artists / Genres / Favorites / Recent**.
-- Artist pages show artist artwork and online albums that are not already downloaded. Catalogs are cached for seven days and can be refreshed manually.
+- Artist pages show up to five online albums that are not already downloaded, with a **Load all** action for the rest. The full catalog and album track metadata are cached locally for seven days; only audio files are downloaded when requested.
 - Favorite toggle works for streamed and downloaded tracks and is persisted.
 - Editable genre per downloaded track.
 - Background playback with MediaSession notification controls.
@@ -76,7 +76,7 @@ Downloads are stored in the app-owned directory:
 ## Notes
 
 - YouTube titles/artists are best-effort because YouTube metadata is messy.
-- Artist album discovery combines exact-matching YouTube channels with YouTube Music artist album shelves and artist-credited search results. The service endpoints are undocumented and may change; catalog refresh is available from the artist page.
+- Artist album discovery combines exact-matching YouTube channels, YouTube Music artist album shelves, artist-credited search results, and Deezer's exact-artist discography. Deezer supplies authoritative album track metadata; each track is matched to an exact artist/title YouTube result for playback and downloads. Cached track metadata contains no audio files. The service endpoints are undocumented and may change; catalog refresh is available from the artist page.
 - Provider endpoints can break; swap them in `data/convert/ProviderConfig.kt`.
 - Search history, downloads and favorites use Room DB v3 with migrations from v1/v2.
 - Run `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug` to execute unit tests and build the debug APK.

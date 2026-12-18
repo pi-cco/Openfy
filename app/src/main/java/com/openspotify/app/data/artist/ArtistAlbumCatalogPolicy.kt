@@ -11,6 +11,7 @@ data class ArtistAlbumCatalogSnapshot(
 
 object ArtistAlbumCatalogPolicy {
     const val REFRESH_INTERVAL_MILLIS = 7L * 24 * 60 * 60 * 1000
+    const val MAX_DISPLAYED_ONLINE_ALBUMS = 5
 
     fun shouldRefresh(updatedAtMillis: Long?, nowMillis: Long, force: Boolean = false): Boolean =
         force || updatedAtMillis == null || nowMillis - updatedAtMillis >= REFRESH_INTERVAL_MILLIS
@@ -20,6 +21,9 @@ object ArtistAlbumCatalogPolicy {
         val channel = normalize(channelName).removeSuffix(" - topic").removeSuffix(" topic").trim()
         return artist.isNotEmpty() && artist == channel
     }
+
+    fun sameAlbumTitle(first: String, second: String): Boolean =
+        normalize(first).isNotEmpty() && normalize(first) == normalize(second)
 
     fun <T> matchingArtistChannels(
         artistName: String,
@@ -44,12 +48,14 @@ object ArtistAlbumCatalogPolicy {
 
     fun notDownloaded(
         albums: List<SearchCollection>,
-        downloadedAlbumNames: Set<String>
+        downloadedAlbumNames: Set<String>,
+        limit: Int = MAX_DISPLAYED_ONLINE_ALBUMS
     ): List<SearchCollection> {
+        require(limit >= 0) { "Album display limit must not be negative" }
         val downloaded = downloadedAlbumNames.mapTo(mutableSetOf(), ::normalize)
         return albums.filter {
             it.kind == CollectionKind.ALBUM && normalize(it.title) !in downloaded
-        }
+        }.take(limit)
     }
 
     private fun normalize(value: String): String =
