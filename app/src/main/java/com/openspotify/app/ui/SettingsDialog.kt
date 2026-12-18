@@ -1,38 +1,36 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package com.openspotify.app.ui
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -42,6 +40,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.openspotify.app.data.model.DataSaverMode
@@ -53,7 +55,7 @@ import com.openspotify.app.player.PlaybackSettings
 import com.openspotify.app.player.PlayerController
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Modern Spotify-style Settings bottom sheet using inline pill pickers instead of dropdown forms. */
 @Composable
 fun SettingsDialog(vm: AppViewModel) {
     val show by vm.showSettings.collectAsState()
@@ -66,6 +68,7 @@ fun SettingsDialog(vm: AppViewModel) {
     val crossfadeSeconds by PlayerController.crossfadeSeconds.collectAsState()
     val playbackCacheBytes by vm.playbackCacheBytes.collectAsState()
     var clearedHistoryNotice by remember { mutableStateOf(false) }
+    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.84f).dp
 
     LaunchedEffect(show) {
         if (show) {
@@ -74,170 +77,285 @@ fun SettingsDialog(vm: AppViewModel) {
         }
     }
 
-    AlertDialog(
-        onDismissRequest = { vm.setShowSettings(false) },
-        containerColor = OpenfyColors.ElevatedSurface,
-        shape = RoundedCornerShape(16.dp),
-        title = {
-            Text(
-                "Settings",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("Download quality", style = MaterialTheme.typography.labelLarge)
-                Spacer(Modifier.height(6.dp))
-                EnumDropdown(
-                    value = downloadQuality,
-                    options = DownloadQuality.values().toList(),
-                    label = { it.menuLabel },
-                    onSelect = { vm.setDownloadQuality(it) }
+    OpenfyModalSheet(onDismissRequest = { vm.setShowSettings(false) }) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxSheetHeight)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Settings",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = OpenfyColors.TextPrimary,
+                    modifier = Modifier.weight(1f)
                 )
-
-                Spacer(Modifier.height(14.dp))
-                Text("Streaming quality", style = MaterialTheme.typography.labelLarge)
-                Spacer(Modifier.height(6.dp))
-                EnumDropdown(
-                    value = streamingQuality,
-                    options = StreamingQuality.values().toList(),
-                    label = { it.label },
-                    onSelect = { vm.setStreamingQuality(it) }
+                OpenfyCircleIconButton(
+                    icon = Icons.Rounded.Close,
+                    contentDescription = "Close settings",
+                    onClick = { vm.setShowSettings(false) },
+                    size = 34.dp,
+                    iconSize = 18.dp
                 )
+            }
 
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Fade between tracks", style = MaterialTheme.typography.labelLarge)
-                    Text(
-                        if (crossfadeSeconds == 0) "Off" else "$crossfadeSeconds sec",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                SettingsGroup(title = "AUDIO QUALITY") {
+                    SettingPillRow(
+                        title = "Streaming quality",
+                        subtitle = "Higher quality uses more mobile data",
+                        value = streamingQuality,
+                        options = StreamingQuality.values().toList(),
+                        label = { it.label },
+                        onSelect = vm::setStreamingQuality
+                    )
+                    HorizontalDivider(color = OpenfyColors.HairlineDivider, modifier = Modifier.padding(vertical = 12.dp))
+                    SettingPillRow(
+                        title = "Download quality",
+                        subtitle = downloadQuality.description,
+                        value = downloadQuality,
+                        options = DownloadQuality.values().toList(),
+                        label = { it.label },
+                        onSelect = vm::setDownloadQuality
                     )
                 }
-                Text(
-                    "Fades the current track out near its end and fades the next one in. Tracks do not overlap.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Slider(
-                    value = crossfadeSeconds.toFloat(),
-                    onValueChange = { PlayerController.setCrossfadeSeconds(it.roundToInt()) },
-                    valueRange = 0f..PlaybackSettings.MAX_CROSSFADE_SECONDS.toFloat(),
-                    steps = PlaybackSettings.MAX_CROSSFADE_SECONDS - 1
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Off", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("${PlaybackSettings.MAX_CROSSFADE_SECONDS} sec", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                SettingsGroup(title = "PLAYBACK") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Fade between tracks",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = OpenfyColors.TextPrimary
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(
+                                    if (crossfadeSeconds > 0) OpenfyColors.PrimaryAccent.copy(alpha = 0.18f)
+                                    else OpenfyColors.InteractiveSurface
+                                )
+                                .padding(horizontal = 10.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = if (crossfadeSeconds == 0) "Off" else "${crossfadeSeconds}s",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (crossfadeSeconds > 0) OpenfyColors.BrightHighlight else OpenfyColors.TextSecondary
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = "Smoothly fades out the current track near its end and fades in the next.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OpenfyColors.TextSecondary
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OpenfySlimSlider(
+                        value = crossfadeSeconds.toFloat(),
+                        onValueChange = { PlayerController.setCrossfadeSeconds(it.roundToInt()) },
+                        valueRange = 0f..PlaybackSettings.MAX_CROSSFADE_SECONDS.toFloat(),
+                        steps = PlaybackSettings.MAX_CROSSFADE_SECONDS - 1,
+                        activeTrackColor = OpenfyColors.BrightHighlight,
+                        thumbColor = Color.White,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Off", style = MaterialTheme.typography.labelSmall, color = OpenfyColors.TextTertiary)
+                        Text("${PlaybackSettings.MAX_CROSSFADE_SECONDS}s", style = MaterialTheme.typography.labelSmall, color = OpenfyColors.TextTertiary)
+                    }
                 }
 
-                Spacer(Modifier.height(14.dp))
-                Text("Low data mode", style = MaterialTheme.typography.labelLarge)
-                Text(
-                    "Reduce preloading/resolving extra songs when the selected network type is used.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(6.dp))
-                EnumDropdown(
-                    value = dataSaverMode,
-                    options = DataSaverMode.values().toList(),
-                    label = { it.label },
-                    onSelect = { vm.setDataSaverMode(it) }
-                )
+                SettingsGroup(title = "DATA & DOWNLOADS") {
+                    SettingPillRow(
+                        title = "Low data mode",
+                        subtitle = "Reduces preloading and resolving extra songs",
+                        value = dataSaverMode,
+                        options = DataSaverMode.values().toList(),
+                        label = {
+                            when (it) {
+                                DataSaverMode.OFF -> "Off"
+                                DataSaverMode.MOBILE_DATA -> "Cellular"
+                                DataSaverMode.WIFI_ONLY -> "Wi-Fi"
+                                DataSaverMode.BOTH -> "Always"
+                            }
+                        },
+                        onSelect = vm::setDataSaverMode
+                    )
+                    HorizontalDivider(color = OpenfyColors.HairlineDivider, modifier = Modifier.padding(vertical = 12.dp))
+                    SettingPillRow(
+                        title = "Download network",
+                        value = downloadNetworkMode,
+                        options = DownloadNetworkMode.values().toList(),
+                        label = {
+                            when (it) {
+                                DownloadNetworkMode.WIFI_ONLY -> "Wi-Fi only"
+                                DownloadNetworkMode.WIFI_OR_MOBILE -> "Wi-Fi & Cellular"
+                            }
+                        },
+                        onSelect = vm::setDownloadNetworkMode
+                    )
+                    HorizontalDivider(color = OpenfyColors.HairlineDivider, modifier = Modifier.padding(vertical = 12.dp))
+                    SettingPillRow(
+                        title = "Duplicate downloads",
+                        subtitle = "When a downloaded song matches an existing title",
+                        value = duplicateChoice,
+                        options = DuplicateChoice.values().toList(),
+                        label = {
+                            when (it) {
+                                DuplicateChoice.ASK -> "Ask"
+                                DuplicateChoice.REPLACE -> "Replace"
+                                DuplicateChoice.KEEP -> "Keep both"
+                                DuplicateChoice.SKIP -> "Skip"
+                            }
+                        },
+                        onSelect = vm::setDuplicateChoice
+                    )
+                }
 
-                Spacer(Modifier.height(14.dp))
-                Text("Downloads", style = MaterialTheme.typography.labelLarge)
-                Spacer(Modifier.height(6.dp))
-                EnumDropdown(
-                    value = downloadNetworkMode,
-                    options = DownloadNetworkMode.values().toList(),
-                    label = { it.label },
-                    onSelect = { vm.setDownloadNetworkMode(it) }
-                )
-
-                Spacer(Modifier.height(14.dp))
-                Text("Duplicate downloads", style = MaterialTheme.typography.labelLarge)
-                Text(
-                    "What to do when a downloaded song is already in the library.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(6.dp))
-                EnumDropdown(
-                    value = duplicateChoice,
-                    options = DuplicateChoice.values().toList(),
-                    label = { it.label },
-                    onSelect = { vm.setDuplicateChoice(it) }
-                )
-
-                Spacer(Modifier.height(16.dp))
-                HorizontalDivider(color = OpenfyColors.HairlineDivider)
-                Spacer(Modifier.height(14.dp))
-                Text("Storage & Cache", style = MaterialTheme.typography.labelLarge)
-                Spacer(Modifier.height(8.dp))
-                Surface(
-                    color = OpenfyColors.CardSurface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, OpenfyColors.HairlineDivider)
-                ) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                SettingsGroup(title = "STORAGE") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
                             Text(
-                                "Audio stream cache",
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = "Audio stream cache",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = OpenfyColors.TextPrimary
+                            )
+                            Text(
+                                text = formatSettingsBytes(playbackCacheBytes),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OpenfyColors.BrightHighlight,
                                 fontWeight = FontWeight.Medium
                             )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        OpenfyTonalPillButton(
+                            text = "Clear",
+                            icon = Icons.Rounded.DeleteSweep,
+                            onClick = { vm.clearPlaybackCache() },
+                            enabled = playbackCacheBytes > 0L
+                        )
+                    }
+                    HorizontalDivider(color = OpenfyColors.HairlineDivider, modifier = Modifier.padding(vertical = 12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
                             Text(
-                                formatSettingsBytes(playbackCacheBytes),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
+                                text = "Search history",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = OpenfyColors.TextPrimary
+                            )
+                            Text(
+                                text = if (clearedHistoryNotice) "Cleared" else "Remove recent queries",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (clearedHistoryNotice) OpenfyColors.BrightHighlight else OpenfyColors.TextSecondary
                             )
                         }
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedButton(
-                            onClick = { vm.clearPlaybackCache() },
-                            enabled = playbackCacheBytes > 0L,
-                            modifier = Modifier.fillMaxWidth(),
-                            border = BorderStroke(1.dp, OpenfyColors.HairlineDivider)
-                        ) {
-                            Icon(Icons.Default.DeleteSweep, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Clear audio cache")
-                        }
+                        Spacer(Modifier.width(12.dp))
+                        OpenfyTonalPillButton(
+                            text = "Clear",
+                            icon = Icons.Rounded.History,
+                            onClick = {
+                                vm.clearHistory()
+                                clearedHistoryNotice = true
+                            },
+                            enabled = !clearedHistoryNotice
+                        )
                     }
                 }
 
                 Spacer(Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = {
-                        vm.clearHistory()
-                        clearedHistoryNotice = true
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    border = BorderStroke(1.dp, OpenfyColors.HairlineDivider)
-                ) {
-                    Icon(Icons.Default.History, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (clearedHistoryNotice) "Search history cleared" else "Clear search history")
-                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { vm.setShowSettings(false) }) { Text("Done") }
         }
-    )
+    }
+}
+
+@Composable
+private fun SettingsGroup(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall,
+            color = OpenfyColors.TextTertiary,
+            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(OpenfyColors.CardSurface)
+                .padding(16.dp),
+            content = content
+        )
+    }
+}
+
+@Composable
+private fun <T> SettingPillRow(
+    title: String,
+    value: T,
+    options: List<T>,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
+    subtitle: String? = null
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = OpenfyColors.TextPrimary
+        )
+        if (!subtitle.isNullOrBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = OpenfyColors.TextSecondary
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val compactPad = if (options.size >= 4) 11.dp else 14.dp
+            options.forEach { option ->
+                OpenfyPillChip(
+                    label = label(option),
+                    selected = option == value,
+                    onClick = { onSelect(option) },
+                    height = 33.dp,
+                    horizontalPadding = compactPad
+                )
+            }
+        }
+    }
 }
 
 private fun formatSettingsBytes(bytes: Long): String = when {
@@ -248,53 +366,64 @@ private fun formatSettingsBytes(bytes: Long): String = when {
     else -> "%.2f GB".format(bytes / (1024.0 * 1024.0 * 1024.0))
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun <T> EnumDropdown(value: T, options: List<T>, label: (T) -> String, onSelect: (T) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = !expanded }) {
-        OutlinedTextField(
-            value = label(value),
-            onValueChange = {},
-            readOnly = true,
-            singleLine = true,
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-            modifier = Modifier.menuAnchor().fillMaxWidth()
-        )
-        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            options.forEach { option ->
-                DropdownMenuItem(
-                    text = { Text(label(option)) },
-                    onClick = {
-                        onSelect(option)
-                        expanded = false
-                    }
-                )
-            }
-        }
-    }
-}
-
-
+/** Circular header overflow button launching a clean bottom sheet with Audio output & Settings. */
 @Composable
 fun TopBarMenu(
     vm: AppViewModel,
-    extraContent: @Composable (closeMenu: () -> Unit) -> Unit = {}
+    overMedia: Boolean = false,
+    extraActions: List<SheetAction> = emptyList()
 ) {
+    val context = LocalContext.current
     var expanded by remember { mutableStateOf(false) }
-    Box {
-        IconButton(onClick = { expanded = true }) {
-            Icon(Icons.Default.MoreVert, contentDescription = "More options")
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            extraContent { expanded = false }
-            DropdownMenuItem(
-                text = { Text("Settings") },
-                onClick = {
-                    expanded = false
-                    vm.setShowSettings(true)
-                }
+
+    OpenfyCircleIconButton(
+        icon = Icons.Rounded.MoreHoriz,
+        contentDescription = "More options",
+        onClick = { expanded = true },
+        containerColor = if (overMedia) Color.Black.copy(alpha = 0.48f) else OpenfyColors.SubtleGlass,
+        contentColor = Color.White
+    )
+
+    if (expanded) {
+        OpenfyModalSheet(onDismissRequest = { expanded = false }) {
+            Spacer(Modifier.height(4.dp))
+            extraActions.forEach { action ->
+                SheetActionRow(
+                    action = action.copy(onClick = {
+                        expanded = false
+                        action.onClick()
+                    })
+                )
+            }
+            if (extraActions.isNotEmpty()) {
+                HorizontalDivider(
+                    color = OpenfyColors.HairlineDivider,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                )
+            }
+            SheetActionRow(
+                SheetAction(
+                    label = "Audio output",
+                    subtitle = "Switch headphones or speakers",
+                    icon = Icons.Rounded.Speaker,
+                    onClick = {
+                        expanded = false
+                        launchAudioOutputPicker(context)
+                    }
+                )
             )
+            SheetActionRow(
+                SheetAction(
+                    label = "Settings",
+                    subtitle = "Quality, crossfade, downloads & cache",
+                    icon = Icons.Rounded.Settings,
+                    onClick = {
+                        expanded = false
+                        vm.setShowSettings(true)
+                    }
+                )
+            )
+            Spacer(Modifier.height(10.dp))
         }
     }
 }

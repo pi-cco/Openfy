@@ -6,14 +6,14 @@ A personal, sideloaded Android 8+ (API 26+) music app inspired by Spotify's core
 
 ## What works in this build
 
-- Spotify-style dark UI: bottom navigation, persistent mini player with animated playing indicator, and full player screen.
-- Mini player shows artwork, title and artist, with download, favorite, previous, play/pause and next controls, plus swipe-to-skip. Tap it to open the full player.
-- Home screen surfaces **Continue listening**, **Most played**, quick-access cards, recently played, top artists, and genre radios.
-- Playback controls include shuffle, repeat, global shuffle, configurable crossfade, playback speed control (`0.5x`–`2.0x`, presets `0.75x`–`2.0x`), queue management (reorder, clear upcoming, **Play next**, **Add to queue**), enhanced sleep timer (presets, **End of track**, custom minutes, and `+5 min` extension), and resume position after restart.
-- Interactive synced lyrics: tap any timed lyric line to seek immediately, or copy lyrics in full-screen view.
+- Modern Spotify-inspired dark UI: bundled **Plus Jakarta Sans** typography, dynamic accent colors extracted from track artwork, edge-to-edge transparent headers, floating mini player with animated playing indicator, and a full-screen modal player (swipe down to dismiss).
+- Floating mini player shows artwork, title and artist, quick download (for un-downloaded streamed tracks), favorite, and play/pause, plus horizontal swipe left/right to skip previous/next. It hides automatically inside the full player.
+- Home screen surfaces category filter pills (**All / Music / Playlists / Albums / Artists**), quick-access cards, **Pick up where you left off**, **Jump back in** (most played), **Made for you**, **Recently played**, **Your top artists**, **Genre radios**, and **Discover & listen** mood tiles when the library is sparse.
+- Playback controls include shuffle, repeat, global shuffle, configurable crossfade, playback speed control (`0.5x`–`2.0x` presets), queue management (drag-handle reorder, clear upcoming, **Play next**, **Add to queue**), enhanced sleep timer (presets, **End of track**, custom minutes, and `+5 min` extension), and resume position after restart.
+- Interactive synced lyrics inside a dynamically tinted card: tap any timed lyric line to seek immediately, or expand to full screen with copy and live playback controls.
 - Background playback with MediaSession notification controls persists when navigating back from the root screen.
 - The audio-output control opens Android's output switcher where supported, with Bluetooth settings as a fallback.
-- In-app YouTube search (NewPipeExtractor, no official API key) with upload-age filtering and direct navigation to artist pages from artist results.
+- In-app YouTube search (NewPipeExtractor, no official API key) with **Browse all** genre/mood tiles, upload-age filtering, long-press multi-select, and direct navigation to artist pages from artist results.
 - Recent searches are remembered and can be reused or cleared.
 - Streaming uses a public Invidious JSON API to resolve a direct audio stream, then caches it temporarily. Settings displays the stream cache size and lets you **Clear audio cache** or **Clear search history**.
 - Download selected tracks as real audio files via automatic provider fallback.
@@ -22,6 +22,7 @@ A personal, sideloaded Android 8+ (API 26+) music app inspired by Spotify's core
 - Artist pages show up to five online albums that are not already downloaded, with a **Load all** action for the rest. The full catalog and album track metadata are cached locally for seven days; only audio files are downloaded when requested.
 - Favorite toggle works for streamed and downloaded tracks and is persisted.
 - Editable album and genre per downloaded track.
+- Settings, downloads queue, track options, sleep timer, and playlist pickers use modern `ModalBottomSheet`s with inline pill selectors.
 
 ## Audio pipeline
 
@@ -65,10 +66,10 @@ Test checklist:
 
 1. Search for a copyright-free song; confirm results and recent-search chip.
 2. Tap play on one result; confirm mini player and notification controls.
-3. Use favorite, previous, play/pause and next directly in the mini player.
-4. Tap the mini player to open the full player; test seek, shuffle/repeat, playback speed, queue reorder/clear, interactive lyrics tap-to-seek, crossfade, and sleep timer (`End of track`, custom minutes, `+5 min`).
-5. Select 2 results and Download; confirm files appear in Library.
-6. In Library, check All/Artists/Albums/Genres/Playlists/Recent tabs, sort options, listening stats, search, and batch selection (**Select all**, **Add to playlist**, **Delete**).
+3. Use favorite, play/pause, and horizontal swipe left/right to skip in the floating mini player.
+4. Tap the mini player to open the full player (confirm bottom nav and mini player hide); test seek, shuffle/repeat, playback speed, queue reorder/clear, interactive lyrics tap-to-seek, crossfade, and sleep timer (`End of track`, custom minutes, `+5 min`), then swipe down to dismiss.
+5. Long-press a search result to select multiple songs (e.g. 2 results) and tap Download; confirm files appear in Library.
+6. In Library, check All/Artists/Albums/Genres/Playlists/Recent filter pills, sort options, listening stats, inline search toggle, and batch selection (**Select all**, **Add to playlist**, **Delete**).
 7. In Favourites, test renaming a playlist, reordering tracks, in-playlist filtering, and **Download missing**.
 8. Open an artist page (from Home, Library, or a Search artist result); confirm downloaded albums are excluded, refresh the online album catalog, and try downloading one.
 9. Select an audio output and confirm Android routes playback to it.
