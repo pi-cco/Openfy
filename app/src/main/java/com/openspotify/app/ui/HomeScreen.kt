@@ -1,18 +1,20 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 
 package com.openspotify.app.ui
 
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,8 +33,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
@@ -44,86 +48,109 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
-import coil.compose.AsyncImage
-import com.openspotify.app.data.db.DownloadedTrackEntity
+import com.openspotify.app.R
 import com.openspotify.app.data.artist.ArtistAlbumCatalogPolicy
+import com.openspotify.app.data.db.DownloadedTrackEntity
 import com.openspotify.app.data.model.DownloadState
 import com.openspotify.app.data.model.SearchCollection
+import com.openspotify.app.data.model.Track
 import com.openspotify.app.player.PlayerController
+import java.util.Calendar
+import java.util.Locale
 
 @Composable
 fun HomeScreen(vm: AppViewModel, nav: NavController) {
     val tracks by vm.library.collectAsState(initial = emptyList())
     val playlists by vm.playlists.collectAsState(initial = emptyList())
     val favoriteIds by vm.favoriteIds.collectAsState(initial = emptySet())
+    val currentTrack by PlayerController.currentTrack.collectAsState()
+    val isPlaying by PlayerController.isPlaying.collectAsState()
+    val positionMs by PlayerController.positionMs.collectAsState()
+    val durationMs by PlayerController.durationMs.collectAsState()
     var openCard by remember { mutableStateOf<HomeCard?>(null) }
-    val openCardOrArtist: (HomeCard) -> Unit = { card ->
-        if (card.kind == HomeKind.ARTIST) {
-            nav.navigate("artist/${Uri.encode(card.title)}")
-        } else {
-            openCard = card
+
+    val openCardTarget: (HomeCard) -> Unit = { card ->
+        when (card.kind) {
+            HomeKind.ARTIST -> nav.navigate("artist/${Uri.encode(card.title)}")
+            HomeKind.PLAYLIST -> {
+                val id = card.playlistId
+                if (!id.isNullOrBlank()) nav.navigate("favourites/$id") else openCard = card
+            }
+            HomeKind.LIKED -> nav.navigate("favourites")
+            else -> openCard = card
         }
     }
+
+    val greeting = remember { timeOfDayGreeting() }
 
     val recentTracks = remember(tracks) {
         tracks.sortedByDescending { if (it.lastPlayedAt > 0) it.lastPlayedAt else it.addedAt }
     }
+    val topPlayedTracks = remember(tracks) {
+        HomeFeedPolicy.topPlayed(tracks, limit = 10)
+    }
     val albums = remember(tracks) {
-        tracks.groupBy { it.album.ifBlank { "Uncategorized" } }
+        val allAlbums = tracks.groupBy { it.album.ifBlank { "Uncategorized" } }
             .map { (name, items) ->
                 HomeCard(
                     key = "album:$name",
                     title = name,
-                    subtitle = "Album • ${items.size} songs",
+                    subtitle = "Album • ${items.size} song${if (items.size == 1) "" else "s"}",
                     artwork = items.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
                     kind = HomeKind.ALBUM,
                     tracks = items
                 )
             }
             .sortedByDescending { it.tracks.maxOfOrNull { t -> maxOf(t.lastPlayedAt, t.addedAt) } ?: 0L }
+        HomeFeedPolicy.filterNamed(allAlbums) { it.title }
     }
     val artists = remember(tracks) {
-        tracks.groupBy { it.artist.ifBlank { "Unknown artist" } }
+        val allArtists = tracks.groupBy { it.artist.ifBlank { "Unknown artist" } }
             .map { (name, items) ->
                 HomeCard(
                     key = "artist:$name",
                     title = name,
-                    subtitle = "Artist radio • ${items.size} songs",
+                    subtitle = "Artist radio • ${items.size} song${if (items.size == 1) "" else "s"}",
                     artwork = items.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
                     kind = HomeKind.ARTIST,
                     tracks = items.sortedByDescending { t -> t.playCount }
                 )
             }
             .sortedByDescending { it.tracks.sumOf { t -> t.playCount } }
+        HomeFeedPolicy.filterNamed(allArtists) { it.title }
     }
     val recentCollections = remember(recentTracks, albums, artists) {
         val seen = mutableSetOf<String>()
         val result = mutableListOf<HomeCard>()
         for (track in recentTracks) {
-            val albumName = track.album?.takeIf { it.isNotBlank() } ?: "Uncategorized"
+            val albumName = track.album.takeIf { it.isNotBlank() } ?: "Uncategorized"
             val albumCard = albums.firstOrNull { it.title == albumName }
             if (albumCard != null && seen.add(albumCard.key)) {
                 result += albumCard
@@ -142,7 +169,7 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
             HomeCard(
                 key = "playlist:${it.id}",
                 title = it.name,
-                subtitle = "Playlist • ${it.trackCount} songs",
+                subtitle = "Playlist • ${it.trackCount} song${if (it.trackCount == 1) "" else "s"}",
                 artwork = it.artwork,
                 kind = HomeKind.PLAYLIST,
                 tracks = emptyList(),
@@ -152,49 +179,57 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
     }
 
     val genreCards = remember(tracks) {
-        tracks.filter { !it.genre.isNullOrBlank() }
-            .groupBy { it.genre.orEmpty() }
+        val rawGenres = tracks.filter { it.genre.isNotBlank() }
+            .groupBy { it.genre }
             .map { (name, items) ->
                 HomeCard(
                     key = "genre:$name",
                     title = name,
-                    subtitle = "Radio • ${items.size} songs",
+                    subtitle = "Radio • ${items.size} song${if (items.size == 1) "" else "s"}",
                     artwork = items.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
                     kind = HomeKind.GENRE,
                     tracks = items
                 )
             }
             .sortedByDescending { it.tracks.sumOf { track -> track.playCount } }
-            .take(10)
+        HomeFeedPolicy.filterNamed(rawGenres) { it.title }.take(10)
     }
 
     val quickCards = remember(albums, playlistCards, favoriteIds, tracks) {
         val liked = if (favoriteIds.isNotEmpty()) {
             val likedTracks = tracks.filter { it.id in favoriteIds }
-            HomeCard("liked", "Liked songs", "Playlist • ${favoriteIds.size} songs", likedTracks.firstOrNull()?.thumbnailUrl, HomeKind.LIKED, likedTracks)
+            HomeCard(
+                key = "liked",
+                title = "Liked songs",
+                subtitle = "Playlist • ${favoriteIds.size} song${if (favoriteIds.size == 1) "" else "s"}",
+                artwork = likedTracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
+                kind = HomeKind.LIKED,
+                tracks = likedTracks
+            )
         } else null
         (listOfNotNull(liked) + playlistCards + albums).take(8)
     }
 
-    val recommended = remember(artists, albums, tracks) {
-        // Mix artists user listens to most and some albums; local only.
+    val recommended = remember(artists, albums) {
         val topArtists = artists.take(8)
         val topAlbums = albums.take(8)
         (topArtists + topAlbums).distinctBy { it.key }.take(10)
     }
 
     Scaffold(
+        containerColor = OpenfyColors.Background,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        androidx.compose.foundation.Image(
-                            painter = androidx.compose.ui.res.painterResource(id = com.openspotify.app.R.mipmap.ic_launcher_foreground),
+                        Image(
+                            painter = painterResource(id = R.mipmap.ic_launcher_foreground),
                             contentDescription = "Openfy",
                             modifier = Modifier.size(30.dp).clip(RoundedCornerShape(7.dp))
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("Openfy")
+                        Text("Openfy", fontWeight = FontWeight.Bold)
                     }
                 },
                 actions = {
@@ -207,83 +242,202 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
             )
         }
     ) { padding ->
-        if (tracks.isEmpty() && playlists.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                Text(
-                    "Your home will appear here once you download some music.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(24.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to OpenfyColors.PrimaryAccent.copy(alpha = 0.17f),
+                            0.26f to OpenfyColors.SoftAccentContainer.copy(alpha = 0.18f),
+                            0.55f to OpenfyColors.Background,
+                            1.0f to OpenfyColors.Background
+                        )
+                    )
                 )
-            }
-            return@Scaffold
-        }
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(bottom = 16.dp)
+                .padding(padding)
         ) {
-            if (quickCards.isNotEmpty()) {
-                item { SectionTitle("Home") }
-                item {
-                    Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        quickCards.chunked(2).forEach { rowCards ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                rowCards.forEach { card ->
-                                    QuickCard(
-                                        card = card,
-                                        vm = vm,
-                                        modifier = Modifier.weight(1f),
-                                        onClick = { openCardOrArtist(card) },
-                                        onPlay = { playHomeCard(card, vm) }
-                                    )
+            if (tracks.isEmpty() && playlists.isEmpty() && favoriteIds.isEmpty() && currentTrack == null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(28.dp)
+                    ) {
+                        Surface(
+                            color = OpenfyColors.SoftAccentContainer,
+                            shape = CircleShape,
+                            modifier = Modifier.size(64.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Default.LibraryMusic,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            greeting,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Your home will appear here once you download or stream some music.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 20.dp)
+                ) {
+                    item {
+                        Text(
+                            text = greeting,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                    }
+
+                    currentTrack?.let { activeTrack ->
+                        item(key = "continue-listening") {
+                            ContinueListeningCard(
+                                track = activeTrack,
+                                isPlaying = isPlaying,
+                                positionMs = positionMs,
+                                durationMs = durationMs,
+                                onOpen = { nav.navigate("player") },
+                                onTogglePlay = { PlayerController.playPause() }
+                            )
+                        }
+                    }
+
+                    if (quickCards.isNotEmpty()) {
+                        item {
+                            Column(
+                                Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                quickCards.chunked(2).forEach { rowCards ->
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        rowCards.forEach { card ->
+                                            QuickCard(
+                                                card = card,
+                                                vm = vm,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = { openCardTarget(card) },
+                                                onPlay = { playHomeCard(card, vm) }
+                                            )
+                                        }
+                                        if (rowCards.size == 1) Spacer(Modifier.weight(1f))
+                                    }
                                 }
-                                if (rowCards.size == 1) Spacer(Modifier.weight(1f))
                             }
                         }
                     }
-                }
-            }
 
-            if (recommended.isNotEmpty()) {
-                item { SectionTitle("Recommended for you") }
-                item {
-                    LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(recommended, key = { it.key }) { card ->
-                            SquareCard(card = card, vm = vm, onClick = { openCardOrArtist(card) }, onPlay = { playHomeCard(card, vm) })
+                    if (topPlayedTracks.isNotEmpty()) {
+                        item { SectionTitle("Most played") }
+                        item {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                itemsIndexed(
+                                    topPlayedTracks,
+                                    key = { _, track -> "most-played-${track.id}" }
+                                ) { idx, track ->
+                                    TopPlayedCard(
+                                        track = track,
+                                        onPlay = { vm.playLibrary(topPlayedTracks, idx) }
+                                    )
+                                }
+                            }
                         }
                     }
-                }
-            }
 
-            if (recentCollections.isNotEmpty()) {
-                item { SectionTitle("Recently played") }
-                item {
-                    LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(recentCollections, key = { "recent-${it.key}" }) { card ->
-                            SquareCard(card = card, vm = vm, onClick = { openCardOrArtist(card) }, onPlay = { playHomeCard(card, vm) })
+                    if (recommended.isNotEmpty()) {
+                        item { SectionTitle("Recommended for you") }
+                        item {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(recommended, key = { it.key }) { card ->
+                                    SquareCard(
+                                        card = card,
+                                        vm = vm,
+                                        onClick = { openCardTarget(card) },
+                                        onPlay = { playHomeCard(card, vm) }
+                                    )
+                                }
+                            }
                         }
                     }
-                }
-            }
 
-            if (artists.isNotEmpty()) {
-                item { SectionTitle("Most listened artists") }
-                item {
-                    LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(artists.take(10), key = { "top-artist-${it.key}" }) { card ->
-                            SquareCard(card = card, vm = vm, onClick = { openCardOrArtist(card) }, onPlay = { playHomeCard(card, vm) })
+                    if (recentCollections.isNotEmpty()) {
+                        item { SectionTitle("Recently played") }
+                        item {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(recentCollections, key = { "recent-${it.key}" }) { card ->
+                                    SquareCard(
+                                        card = card,
+                                        vm = vm,
+                                        onClick = { openCardTarget(card) },
+                                        onPlay = { playHomeCard(card, vm) }
+                                    )
+                                }
+                            }
                         }
                     }
-                }
-            }
 
-            if (genreCards.isNotEmpty()) {
-                item { SectionTitle("Genre radios") }
-                item {
-                    LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(genreCards, key = { it.key }) { card ->
-                            SquareCard(card = card, vm = vm, onClick = { openCard = card }, onPlay = { playHomeCard(card, vm) })
+                    if (artists.isNotEmpty()) {
+                        item { SectionTitle("Most listened artists") }
+                        item {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(artists.take(10), key = { "top-artist-${it.key}" }) { card ->
+                                    SquareCard(
+                                        card = card,
+                                        vm = vm,
+                                        onClick = { openCardTarget(card) },
+                                        onPlay = { playHomeCard(card, vm) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (genreCards.isNotEmpty()) {
+                        item { SectionTitle("Genre radios") }
+                        item {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(genreCards, key = { it.key }) { card ->
+                                    SquareCard(
+                                        card = card,
+                                        vm = vm,
+                                        onClick = { openCard = card },
+                                        onPlay = { playHomeCard(card, vm) }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -308,6 +462,159 @@ private data class HomeCard(
     val playlistId: String? = null
 )
 
+private fun timeOfDayGreeting(hour: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)): String = when (hour) {
+    in 5..11 -> "Good morning"
+    in 12..17 -> "Good afternoon"
+    else -> "Good evening"
+}
+
+@Composable
+private fun ContinueListeningCard(
+    track: Track,
+    isPlaying: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    onOpen: () -> Unit,
+    onTogglePlay: () -> Unit
+) {
+    val progress = if (durationMs > 0L) {
+        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .clickable(onClick = onOpen),
+        colors = CardDefaults.cardColors(containerColor = OpenfyColors.CardSurface),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, OpenfyColors.HairlineDivider)
+    ) {
+        Column {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TrackArtwork(url = track.thumbnailUrl, size = 54.dp, corner = 8.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = if (isPlaying) "NOW PLAYING" else "CONTINUE LISTENING",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = track.displayTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = track.displayArtist,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    IconButton(onClick = onTogglePlay) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Resume",
+                            tint = Color.Black
+                        )
+                    }
+                }
+            }
+            if (durationMs > 0L) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.fillMaxWidth().height(2.5.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = Color.White.copy(alpha = 0.10f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopPlayedCard(
+    track: DownloadedTrackEntity,
+    onPlay: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(148.dp)
+            .clickable(onClick = onPlay)
+    ) {
+        Box(modifier = Modifier.size(148.dp).clip(RoundedCornerShape(10.dp))) {
+            TrackArtwork(url = track.thumbnailUrl, size = 148.dp, corner = 10.dp)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f))
+                        )
+                    )
+            )
+            Surface(
+                color = Color.Black.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+            ) {
+                Text(
+                    text = "${track.playCount} play${if (track.playCount == 1) "" else "s"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                )
+            }
+            IconButton(
+                onClick = onPlay,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+            ) {
+                Icon(
+                    Icons.Default.PlayArrow,
+                    contentDescription = "Play ${track.title}",
+                    tint = Color.Black,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            track.title,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            track.artist,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
 @Composable
 private fun SectionTitle(text: String) {
     Text(
@@ -319,14 +626,21 @@ private fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun QuickCard(card: HomeCard, vm: AppViewModel, modifier: Modifier = Modifier, onClick: () -> Unit, onPlay: () -> Unit = {}) {
+private fun QuickCard(
+    card: HomeCard,
+    vm: AppViewModel,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    onPlay: () -> Unit = {}
+) {
     Card(
-        modifier = modifier.height(56.dp).clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        shape = RoundedCornerShape(4.dp)
+        modifier = modifier.height(58.dp).clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(containerColor = OpenfyColors.CardSurface),
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, OpenfyColors.HairlineDivider)
     ) {
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            HomeArtwork(card = card, size = 56.dp, corner = 0.dp, vm = vm)
+            HomeArtwork(card = card, size = 58.dp, corner = 8.dp, vm = vm)
             Spacer(Modifier.width(8.dp))
             Text(
                 card.title,
@@ -338,16 +652,15 @@ private fun QuickCard(card: HomeCard, vm: AppViewModel, modifier: Modifier = Mod
             )
             IconButton(
                 onClick = onPlay,
-                modifier = Modifier.size(40.dp).padding(end = 4.dp)
+                modifier = Modifier.size(38.dp).padding(end = 2.dp)
             ) {
                 Icon(
                     Icons.Default.PlayArrow,
-                    contentDescription = "Play",
+                    contentDescription = "Play ${card.title}",
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(22.dp)
                 )
             }
-            Spacer(Modifier.width(4.dp))
         }
     }
 }
@@ -355,54 +668,120 @@ private fun QuickCard(card: HomeCard, vm: AppViewModel, modifier: Modifier = Mod
 @Composable
 private fun SquareCard(card: HomeCard, vm: AppViewModel, onClick: () -> Unit, onPlay: () -> Unit) {
     Column(Modifier.width(150.dp).clickable(onClick = onClick)) {
-        Box {
-            HomeArtwork(card = card, size = 150.dp, corner = 6.dp, vm = vm)
+        Box(modifier = Modifier.size(150.dp)) {
+            HomeArtwork(card = card, size = 150.dp, corner = 10.dp, vm = vm)
+            if (card.kind != HomeKind.ARTIST) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(56.dp)
+                        .clip(RoundedCornerShape(bottomStart = 10.dp, bottomEnd = 10.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))
+                            )
+                        )
+                )
+            }
             IconButton(
                 onClick = onPlay,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).size(34.dp)
-                    .clip(RoundedCornerShape(17.dp)).background(MaterialTheme.colorScheme.primary)
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
             ) {
-                Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = Color.Black, modifier = Modifier.size(20.dp))
+                Icon(
+                    Icons.Default.PlayArrow,
+                    contentDescription = "Play ${card.title}",
+                    tint = Color.Black,
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
         Spacer(Modifier.height(8.dp))
-        Text(card.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-        Text(card.subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            card.title,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            card.subtitle,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
 @Composable
-private fun HomeArtwork(card: HomeCard, size: androidx.compose.ui.unit.Dp, corner: androidx.compose.ui.unit.Dp, vm: AppViewModel) {
-    val shape = if (card.kind == HomeKind.ARTIST) CircleShape else RoundedCornerShape(corner)
-    val mod = Modifier.size(size).clip(shape)
+private fun HomeArtwork(card: HomeCard, size: Dp, corner: Dp, vm: AppViewModel) {
     when {
-        card.kind == HomeKind.GENRE -> GenreArtwork(name = card.title, size = size, modifier = mod)
+        card.kind == HomeKind.GENRE -> GenreArtwork(
+            name = card.title,
+            size = size,
+            modifier = Modifier.clip(RoundedCornerShape(corner))
+        )
         card.kind == HomeKind.ARTIST -> ArtistAvatar(name = card.title, vm = vm, size = size)
-        !card.artwork.isNullOrBlank() -> {
-            AsyncImage(model = artworkForSize(card.artwork, 720), contentDescription = null, contentScale = ContentScale.Crop, modifier = mod)
+        !card.artwork.isNullOrBlank() -> TrackArtwork(
+            url = card.artwork,
+            size = size,
+            corner = corner
+        )
+        card.kind == HomeKind.LIKED -> Box(
+            modifier = Modifier
+                .size(size)
+                .clip(RoundedCornerShape(corner))
+                .background(Brush.linearGradient(listOf(Color(0xFF1DB954), Color(0xFF143D25)))),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.Favorite, null, tint = Color.White, modifier = Modifier.size(size * 0.44f))
         }
-        card.kind == HomeKind.ALBUM -> {
-            Box(mod.background(Brush.linearGradient(listOf(Color(0xFF232526), Color(0xFF414345)))), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.Album, null, tint = Color.White, modifier = Modifier.size(size * 0.45f))
-            }
+        card.kind == HomeKind.ALBUM -> Box(
+            modifier = Modifier
+                .size(size)
+                .clip(RoundedCornerShape(corner))
+                .background(Brush.linearGradient(listOf(Color(0xFF28282E), Color(0xFF16161A)))),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.Album, null, tint = Color.White, modifier = Modifier.size(size * 0.44f))
         }
-        else -> {
-            Box(mod.background(Brush.linearGradient(listOf(Color(0xFF1DB954), Color(0xFF0F5132)))), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.LibraryMusic, null, tint = Color.White, modifier = Modifier.size(size * 0.45f))
-            }
+        else -> Box(
+            modifier = Modifier
+                .size(size)
+                .clip(RoundedCornerShape(corner))
+                .background(Brush.linearGradient(listOf(Color(0xFF1DB954), Color(0xFF0F5132)))),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.LibraryMusic, null, tint = Color.White, modifier = Modifier.size(size * 0.44f))
         }
     }
 }
 
 
 private fun playHomeCard(card: HomeCard, vm: AppViewModel) {
-    val tracks = card.tracks.map { it.toTrack() }
-    if (tracks.isEmpty()) return
     when (card.kind) {
-        HomeKind.PLAYLIST -> card.playlistId?.let { vm.playPlaylist(it, shuffle = vm.currentShuffleMode()) } ?: vm.playMixed(tracks, vm.currentShuffleMode())
-        HomeKind.ARTIST -> vm.playArtist(card.title, shuffle = vm.currentShuffleMode())
-        HomeKind.GENRE -> vm.playGenre(card.title, shuffle = true)
-        else -> vm.playMixed(tracks, vm.currentShuffleMode())
+        HomeKind.PLAYLIST -> {
+            val playlistId = card.playlistId
+            if (!playlistId.isNullOrBlank()) {
+                vm.playPlaylist(playlistId, shuffle = vm.currentShuffleMode())
+            } else {
+                val tracks = card.tracks.map { it.toTrack() }
+                if (tracks.isNotEmpty()) vm.playMixed(tracks, vm.currentShuffleMode())
+            }
+        }
+        HomeKind.LIKED -> vm.playFavorites(shuffle = vm.currentShuffleMode())
+        HomeKind.ARTIST -> if (card.tracks.isNotEmpty()) vm.playArtist(card.title, shuffle = vm.currentShuffleMode())
+        HomeKind.GENRE -> if (card.tracks.isNotEmpty()) vm.playGenre(card.title, shuffle = true)
+        HomeKind.ALBUM -> {
+            val tracks = card.tracks.map { it.toTrack() }
+            if (tracks.isNotEmpty()) vm.playMixed(tracks, vm.currentShuffleMode())
+        }
     }
 }
 
@@ -415,6 +794,8 @@ private fun HomeCardDialog(card: HomeCard, vm: AppViewModel, onDismiss: () -> Un
     val globalTint = ModeTint(globalShuffle)
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = OpenfyColors.ElevatedSurface,
+        shape = RoundedCornerShape(16.dp),
         title = { Text(card.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         text = {
             Column {
@@ -424,29 +805,30 @@ private fun HomeCardDialog(card: HomeCard, vm: AppViewModel, onDismiss: () -> Un
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Button(onClick = { playHomeCard(card, vm); onDismiss() }) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
                         Text("Play")
                     }
-                    Spacer(Modifier.width(8.dp))
                     OutlinedButton(
                         onClick = { PlayerController.setShuffle(!shuffle) },
                         border = BorderStroke(1.dp, shuffleTint),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = shuffleTint),
-                        modifier = Modifier.background(ModeBackground(shuffle), RoundedCornerShape(4.dp))
+                        modifier = Modifier.background(ModeBackground(shuffle), RoundedCornerShape(20.dp))
                     ) {
                         Icon(Icons.Default.Shuffle, contentDescription = null, tint = shuffleTint)
                         Spacer(Modifier.width(6.dp))
                         Text("Shuffle", color = shuffleTint)
                     }
-                    Spacer(Modifier.width(8.dp))
                     OutlinedButton(
                         onClick = { vm.toggleGlobalShuffle() },
                         border = BorderStroke(1.dp, globalTint),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = globalTint),
-                        modifier = Modifier.background(ModeBackground(globalShuffle), RoundedCornerShape(4.dp))
+                        modifier = Modifier.background(ModeBackground(globalShuffle), RoundedCornerShape(20.dp))
                     ) {
                         GlobalShuffleIcon(tint = globalTint)
                         Spacer(Modifier.width(6.dp))
@@ -455,7 +837,7 @@ private fun HomeCardDialog(card: HomeCard, vm: AppViewModel, onDismiss: () -> Un
                 }
                 Spacer(Modifier.height(10.dp))
                 LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                    items(tracks) { track ->
+                    items(tracks, key = { it.id }) { track ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -474,6 +856,8 @@ private fun HomeCardDialog(card: HomeCard, vm: AppViewModel, onDismiss: () -> Un
                                 .padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            TrackArtwork(url = track.thumbnailUrl, size = 40.dp, corner = 6.dp)
+                            Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 val dur = if (track.durationSeconds > 0) {
@@ -511,7 +895,7 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
     val artistTracks = remember(tracks, artistName) {
         tracks.filter { it.artist.equals(artistName, ignoreCase = true) }
     }
-    val artistKey = artistName.trim().lowercase(java.util.Locale.ROOT)
+    val artistKey = artistName.trim().lowercase(Locale.ROOT)
     val catalog = artistAlbumCatalogs[artistKey]
     var showAllOnlineAlbums by remember(artistKey) { mutableStateOf(false) }
     val downloadedTrackIds = remember(tracks) { tracks.mapTo(mutableSetOf()) { it.id } }
@@ -521,7 +905,7 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
     }
     val albums = remember(artistTracks) {
         artistTracks
-            .groupBy { it.album?.takeIf { name -> name.isNotBlank() } ?: "Uncategorized" }
+            .groupBy { it.album.takeIf { name -> name.isNotBlank() } ?: "Uncategorized" }
             .toList()
             .sortedBy { (name, _) -> name.lowercase() }
     }
@@ -541,7 +925,7 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
             HomeCard(
                 key = "artist-album-card:$albumName",
                 title = albumName,
-                subtitle = "Album • ${albumTracks.size} songs",
+                subtitle = "Album • ${albumTracks.size} song${if (albumTracks.size == 1) "" else "s"}",
                 artwork = albumTracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
                 kind = HomeKind.ALBUM,
                 tracks = albumTracks
@@ -554,8 +938,10 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
     LaunchedEffect(artistName) { vm.loadArtistAlbums(artistName) }
 
     Scaffold(
+        containerColor = OpenfyColors.Background,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 title = { Text(artistName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = { nav.popBackStack() }) {
@@ -578,47 +964,83 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
                 item {
-                    Column(Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            ArtistAvatar(name = artistName, vm = vm, size = 80.dp)
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text("Artist", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                Text(
-                                    "${artistTracks.size} songs • ${albums.size} albums",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        OpenfyColors.PrimaryAccent.copy(alpha = 0.20f),
+                                        OpenfyColors.SoftAccentContainer.copy(alpha = 0.14f),
+                                        OpenfyColors.Background
+                                    )
                                 )
+                            )
+                    ) {
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Surface(
+                                    shape = CircleShape,
+                                    border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                                    color = Color.Transparent
+                                ) {
+                                    ArtistAvatar(name = artistName, vm = vm, size = 96.dp)
+                                }
+                                Spacer(Modifier.width(14.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "ARTIST",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        artistName,
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "${artistTracks.size} song${if (artistTracks.size == 1) "" else "s"} • ${albums.size} album${if (albums.size == 1) "" else "s"}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
-                        }
-                        Spacer(Modifier.height(16.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Button(onClick = { vm.playArtist(artistName, shuffle) }) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Play all")
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            OutlinedButton(
-                                onClick = { PlayerController.toggleShuffle() },
-                                border = BorderStroke(1.dp, shuffleTint),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = shuffleTint),
-                                modifier = Modifier.background(ModeBackground(shuffle), RoundedCornerShape(4.dp))
+                            Spacer(Modifier.height(16.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Default.Shuffle, contentDescription = null, tint = shuffleTint)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Shuffle", color = shuffleTint)
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            OutlinedButton(
-                                onClick = { vm.toggleGlobalShuffle() },
-                                border = BorderStroke(1.dp, globalTint),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = globalTint),
-                                modifier = Modifier.background(ModeBackground(globalShuffle), RoundedCornerShape(4.dp))
-                            ) {
-                                GlobalShuffleIcon(tint = globalTint)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Global shuffle", color = globalTint)
+                                Button(
+                                    onClick = { vm.playArtist(artistName, shuffle) },
+                                    enabled = artistTracks.isNotEmpty()
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Play all")
+                                }
+                                OutlinedButton(
+                                    onClick = { PlayerController.toggleShuffle() },
+                                    border = BorderStroke(1.dp, shuffleTint),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = shuffleTint),
+                                    modifier = Modifier.background(ModeBackground(shuffle), RoundedCornerShape(20.dp))
+                                ) {
+                                    Icon(Icons.Default.Shuffle, contentDescription = null, tint = shuffleTint)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Shuffle", color = shuffleTint)
+                                }
+                                OutlinedButton(
+                                    onClick = { vm.toggleGlobalShuffle() },
+                                    border = BorderStroke(1.dp, globalTint),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = globalTint),
+                                    modifier = Modifier.background(ModeBackground(globalShuffle), RoundedCornerShape(20.dp))
+                                ) {
+                                    GlobalShuffleIcon(tint = globalTint)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Global shuffle", color = globalTint)
+                                }
                             }
                         }
                     }
@@ -626,24 +1048,33 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
                 }
 
                 item {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(albumCards, key = { it.key }) { card ->
-                            SquareCard(
-                                card = card,
-                                vm = vm,
-                                onClick = { openAlbum = card },
-                                onPlay = { vm.playArtistAlbum(artistName, card.title, shuffle) }
-                            )
+                    if (albumCards.isEmpty()) {
+                        Text(
+                            "No downloaded albums for this artist yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                        )
+                    } else {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(albumCards, key = { it.key }) { card ->
+                                SquareCard(
+                                    card = card,
+                                    vm = vm,
+                                    onClick = { openAlbum = card },
+                                    onPlay = { vm.playArtistAlbum(artistName, card.title, shuffle) }
+                                )
+                            }
                         }
                     }
                 }
 
                 item {
                     Row(
-                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 2.dp),
+                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
@@ -724,11 +1155,13 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
                         Modifier
                             .fillMaxWidth()
                             .clickable { vm.playArtist(artistName, shuffle, startTrackId = track.id) }
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        TrackArtwork(url = track.thumbnailUrl, size = 46.dp, corner = 8.dp)
+                        Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
                             val duration = if (track.durationSeconds > 0) {
                                 "${maxOf(1, ((track.durationSeconds + 30) / 60).toInt())} min"
                             } else ""
@@ -739,6 +1172,9 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                        IconButton(onClick = { vm.playArtist(artistName, shuffle, startTrackId = track.id) }) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = "Play ${track.title}")
                         }
                     }
                 }
@@ -772,27 +1208,50 @@ private fun OnlineArtistAlbumCard(
     onDownload: () -> Unit
 ) {
     Card(
-        Modifier.width(150.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+        Modifier.width(152.dp),
+        colors = CardDefaults.cardColors(containerColor = OpenfyColors.CardSurface),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, OpenfyColors.HairlineDivider)
     ) {
         Column {
-            Box(Modifier.fillMaxWidth().height(150.dp).clickable(onClick = onOpen)) {
-                if (!album.thumbnailUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = album.thumbnailUrl,
-                        contentDescription = "Artwork for ${album.title}",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+            Box(Modifier.fillMaxWidth().height(152.dp).clickable(onClick = onOpen)) {
+                TrackArtwork(
+                    url = album.thumbnailUrl,
+                    size = 152.dp,
+                    corner = 0.dp,
+                    contentDescription = "Artwork for ${album.title}"
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                            )
+                        )
+                )
+                IconButton(
+                    onClick = onDownload,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary)
+                ) {
+                    Icon(
+                        Icons.Default.Download,
+                        contentDescription = "Download ${album.title}",
+                        tint = Color.Black,
+                        modifier = Modifier.size(19.dp)
                     )
-                } else {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.Album, contentDescription = null, modifier = Modifier.size(56.dp))
-                    }
                 }
             }
             Text(
                 album.title,
-                Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp),
+                Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyMedium,
@@ -800,17 +1259,17 @@ private fun OnlineArtistAlbumCard(
             )
             Text(
                 album.subtitle.ifBlank { "Album" },
-                Modifier.padding(horizontal = 8.dp),
+                Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onOpen, modifier = Modifier.weight(1f)) { Text("Open") }
-                IconButton(onClick = onDownload) {
-                    Icon(Icons.Default.Download, contentDescription = "Download ${album.title}")
-                }
+            TextButton(
+                onClick = onOpen,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
+            ) {
+                Text("View tracks")
             }
         }
     }
@@ -819,7 +1278,7 @@ private fun OnlineArtistAlbumCard(
 @Composable
 private fun OnlineArtistAlbumDialog(
     collection: SearchCollection,
-    tracks: List<com.openspotify.app.data.model.Track>,
+    tracks: List<Track>,
     loading: Boolean,
     downloadedTrackIds: Set<String>,
     downloadingTrackIds: Set<String>,
@@ -828,6 +1287,8 @@ private fun OnlineArtistAlbumDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = OpenfyColors.ElevatedSurface,
+        shape = RoundedCornerShape(16.dp),
         title = { Text(collection.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         text = {
             Column {
@@ -842,16 +1303,19 @@ private fun OnlineArtistAlbumDialog(
                     tracks.isEmpty() -> Text("No songs found.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     else -> {
                         Text(
-                            "${tracks.size} songs · ${tracks.count { it.id in downloadedTrackIds }} downloaded",
+                            "${tracks.size} song${if (tracks.size == 1) "" else "s"} · ${tracks.count { it.id in downloadedTrackIds }} downloaded",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Spacer(Modifier.height(6.dp))
                         LazyColumn(Modifier.heightIn(max = 380.dp)) {
                             items(tracks, key = { it.id }) { track ->
                                 Row(
                                     Modifier.fillMaxWidth().padding(vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    TrackArtwork(url = track.thumbnailUrl, size = 40.dp, corner = 6.dp)
+                                    Spacer(Modifier.width(10.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(track.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
@@ -863,7 +1327,11 @@ private fun OnlineArtistAlbumDialog(
                                         )
                                     }
                                     when {
-                                        track.id in downloadedTrackIds -> Icon(Icons.Default.CheckCircle, "Downloaded")
+                                        track.id in downloadedTrackIds -> Icon(
+                                            Icons.Default.CheckCircle,
+                                            contentDescription = "Downloaded",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
                                         track.id in downloadingTrackIds -> CircularProgressIndicator(
                                             Modifier.padding(12.dp).size(24.dp),
                                             strokeWidth = 2.dp
@@ -889,7 +1357,13 @@ private fun OnlineArtistAlbumDialog(
         },
         dismissButton = {
             Row {
-                TextButton(onClick = { vm.playCollection(collection) }, enabled = tracks.isNotEmpty()) { Text("Play all") }
+                TextButton(
+                    onClick = {
+                        vm.playCollection(collection)
+                        onDismiss()
+                    },
+                    enabled = tracks.isNotEmpty()
+                ) { Text("Play all") }
                 TextButton(onClick = onDismiss) { Text("Close") }
             }
         }

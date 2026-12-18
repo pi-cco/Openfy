@@ -1,41 +1,53 @@
 package com.openspotify.app.ui
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Slider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.layout.Box
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import com.openspotify.app.data.model.DataSaverMode
-import com.openspotify.app.data.model.DuplicateChoice
+import com.openspotify.app.data.model.DownloadNetworkMode
 import com.openspotify.app.data.model.DownloadQuality
+import com.openspotify.app.data.model.DuplicateChoice
 import com.openspotify.app.data.model.StreamingQuality
 import com.openspotify.app.player.PlaybackSettings
 import com.openspotify.app.player.PlayerController
@@ -49,12 +61,30 @@ fun SettingsDialog(vm: AppViewModel) {
     val downloadQuality by vm.downloadQuality.collectAsState()
     val streamingQuality by vm.streamingQuality.collectAsState()
     val dataSaverMode by vm.dataSaverMode.collectAsState()
+    val downloadNetworkMode by vm.downloadNetworkMode.collectAsState()
     val duplicateChoice by vm.duplicateChoice.collectAsState()
     val crossfadeSeconds by PlayerController.crossfadeSeconds.collectAsState()
+    val playbackCacheBytes by vm.playbackCacheBytes.collectAsState()
+    var clearedHistoryNotice by remember { mutableStateOf(false) }
+
+    LaunchedEffect(show) {
+        if (show) {
+            clearedHistoryNotice = false
+            vm.refreshStorageStats()
+        }
+    }
 
     AlertDialog(
         onDismissRequest = { vm.setShowSettings(false) },
-        title = { Text("Settings") },
+        containerColor = OpenfyColors.ElevatedSurface,
+        shape = RoundedCornerShape(16.dp),
+        title = {
+            Text(
+                "Settings",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+        },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("Download quality", style = MaterialTheme.typography.labelLarge)
@@ -80,13 +110,13 @@ fun SettingsDialog(vm: AppViewModel) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Fade between tracks", style = MaterialTheme.typography.labelLarge)
                     Text(
                         if (crossfadeSeconds == 0) "Off" else "$crossfadeSeconds sec",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
                 Text(
@@ -104,8 +134,8 @@ fun SettingsDialog(vm: AppViewModel) {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Off", style = MaterialTheme.typography.labelSmall)
-                    Text("${PlaybackSettings.MAX_CROSSFADE_SECONDS} sec", style = MaterialTheme.typography.labelSmall)
+                    Text("Off", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${PlaybackSettings.MAX_CROSSFADE_SECONDS} sec", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
 
                 Spacer(Modifier.height(14.dp))
@@ -126,10 +156,9 @@ fun SettingsDialog(vm: AppViewModel) {
                 Spacer(Modifier.height(14.dp))
                 Text("Downloads", style = MaterialTheme.typography.labelLarge)
                 Spacer(Modifier.height(6.dp))
-                val downloadNetworkMode by vm.downloadNetworkMode.collectAsState()
                 EnumDropdown(
                     value = downloadNetworkMode,
-                    options = com.openspotify.app.data.model.DownloadNetworkMode.values().toList(),
+                    options = DownloadNetworkMode.values().toList(),
                     label = { it.label },
                     onSelect = { vm.setDownloadNetworkMode(it) }
                 )
@@ -148,12 +177,75 @@ fun SettingsDialog(vm: AppViewModel) {
                     label = { it.label },
                     onSelect = { vm.setDuplicateChoice(it) }
                 )
+
+                Spacer(Modifier.height(16.dp))
+                HorizontalDivider(color = OpenfyColors.HairlineDivider)
+                Spacer(Modifier.height(14.dp))
+                Text("Storage & Cache", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    color = OpenfyColors.CardSurface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, OpenfyColors.HairlineDivider)
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Audio stream cache",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                formatSettingsBytes(playbackCacheBytes),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = { vm.clearPlaybackCache() },
+                            enabled = playbackCacheBytes > 0L,
+                            modifier = Modifier.fillMaxWidth(),
+                            border = BorderStroke(1.dp, OpenfyColors.HairlineDivider)
+                        ) {
+                            Icon(Icons.Default.DeleteSweep, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Clear audio cache")
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        vm.clearHistory()
+                        clearedHistoryNotice = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(1.dp, OpenfyColors.HairlineDivider)
+                ) {
+                    Icon(Icons.Default.History, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (clearedHistoryNotice) "Search history cleared" else "Clear search history")
+                }
             }
         },
         confirmButton = {
             TextButton(onClick = { vm.setShowSettings(false) }) { Text("Done") }
         }
     )
+}
+
+private fun formatSettingsBytes(bytes: Long): String = when {
+    bytes <= 0L -> "0 KB"
+    bytes < 1024L -> "$bytes B"
+    bytes < 1024L * 1024L -> "%.1f KB".format(bytes / 1024.0)
+    bytes < 1024L * 1024L * 1024L -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
+    else -> "%.2f GB".format(bytes / (1024.0 * 1024.0 * 1024.0))
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

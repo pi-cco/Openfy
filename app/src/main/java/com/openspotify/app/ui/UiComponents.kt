@@ -6,37 +6,53 @@ import android.media.MediaRouter2
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -48,6 +64,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
@@ -60,20 +77,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import coil.compose.AsyncImage
-import com.openspotify.app.data.model.Track
+import coil.request.ImageRequest
+import com.openspotify.app.R
 import com.openspotify.app.player.PlayerController
 import java.io.File
 import kotlin.math.absoluteValue
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 @Composable
 fun AudioOutputPickerButton() {
@@ -84,27 +105,157 @@ fun AudioOutputPickerButton() {
 }
 
 @Composable
+fun TrackArtwork(
+    url: String?,
+    size: Dp,
+    corner: Dp = 8.dp,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null
+) {
+    val context = LocalContext.current
+    val resolvedModel = remember(url, size) {
+        val trimmed = url?.trim().orEmpty()
+        when {
+            trimmed.isEmpty() -> null
+            trimmed.startsWith("/") -> File(trimmed)
+            else -> artworkForSize(trimmed, (size.value * 3f).roundToInt().coerceAtLeast(240))
+        }
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(corner))
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF28282E), Color(0xFF16161A))
+                )
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Default.MusicNote,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f),
+            modifier = Modifier.size((size * 0.44f).coerceAtLeast(16.dp))
+        )
+        if (resolvedModel != null) {
+            val request = remember(resolvedModel, context) {
+                ImageRequest.Builder(context)
+                    .data(resolvedModel)
+                    .crossfade(220)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
+@Composable
+fun PlayingIndicator(
+    playing: Boolean,
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.primary
+) {
+    val idleHeights = listOf(0.30f, 0.55f, 0.38f)
+    val barHeights = if (playing) {
+        val infiniteTransition = rememberInfiniteTransition(label = "playing-indicator")
+        val bar1 by infiniteTransition.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 390, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eq-bar-1"
+        )
+        val bar2 by infiniteTransition.animateFloat(
+            initialValue = 0.95f,
+            targetValue = 0.30f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 510, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eq-bar-2"
+        )
+        val bar3 by infiniteTransition.animateFloat(
+            initialValue = 0.22f,
+            targetValue = 0.88f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 440, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eq-bar-3"
+        )
+        listOf(bar1, bar2, bar3)
+    } else {
+        idleHeights
+    }
+    val barTint = if (playing) color else color.copy(alpha = 0.55f)
+
+    Row(
+        modifier = modifier
+            .height(13.dp)
+            .semantics {
+                contentDescription = if (playing) "Playing" else "Paused"
+            },
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        for (i in 0..2) {
+            Box(
+                modifier = Modifier
+                    .width(2.5.dp)
+                    .fillMaxHeight(barHeights[i].coerceIn(0.2f, 1f))
+                    .clip(RoundedCornerShape(1.5.dp))
+                    .background(barTint)
+            )
+        }
+    }
+}
+
+@Composable
 fun ArtistAvatar(name: String, vm: AppViewModel, size: Dp, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
     val artistArtworks by vm.artistArtworks.collectAsState()
     LaunchedEffect(name) { vm.preloadArtistArtwork(name) }
     val imageUrl = artistArtworks[name.trim().lowercase()]
     Box(
-        modifier.size(size).clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer),
+        modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF2B2B32), Color(0xFF1A1A1E))
+                )
+            ),
         contentAlignment = Alignment.Center
     ) {
+        Icon(
+            Icons.Default.Person,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f),
+            modifier = Modifier.size(size * 0.48f)
+        )
         if (!imageUrl.isNullOrBlank()) {
+            val model = remember(imageUrl) {
+                if (imageUrl.startsWith("/")) File(imageUrl) else imageUrl
+            }
+            val request = remember(model, context) {
+                ImageRequest.Builder(context)
+                    .data(model)
+                    .crossfade(220)
+                    .build()
+            }
             AsyncImage(
-                model = if (imageUrl.startsWith("/")) File(imageUrl) else imageUrl,
+                model = request,
                 contentDescription = "Artist image for $name",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Icon(
-                Icons.Default.Person,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.size(size * 0.48f)
             )
         }
     }
@@ -143,7 +294,12 @@ fun SectionHeading(title: String, action: (@Composable () -> Unit)? = null) {
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.weight(1f)
+        )
         action?.invoke()
     }
 }
@@ -151,34 +307,50 @@ fun SectionHeading(title: String, action: (@Composable () -> Unit)? = null) {
 @Composable
 fun SleepTimerStatus() {
     val remaining by PlayerController.sleepRemainingSeconds.collectAsState()
-    if (remaining <= 0) return
+    val endOfTrack by PlayerController.sleepEndOfTrack.collectAsState()
+    val visible = remaining > 0L || endOfTrack
+    val endDescription = stringResource(R.string.cd_sleep_timer_end)
 
-    val minutes = remaining / 60
-    val seconds = (remaining % 60).toString().padStart(2, '0')
-    Surface(
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        shape = RoundedCornerShape(50),
-        modifier = Modifier.padding(horizontal = 4.dp)
-            .semantics {
-                contentDescription = "Sleep timer, $minutes minutes $seconds seconds remaining"
-            }
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(180)) + expandHorizontally(tween(180)),
+        exit = fadeOut(tween(150)) + shrinkHorizontally(tween(150))
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+        val minutes = remaining / 60
+        val seconds = (remaining % 60).toString().padStart(2, '0')
+        val label = if (endOfTrack) "End" else "$minutes:$seconds"
+        val semanticsText = if (endOfTrack) {
+            endDescription
+        } else {
+            "Sleep timer, $minutes minutes $seconds seconds remaining"
+        }
+        Surface(
+            color = OpenfyColors.SoftAccentContainer.copy(alpha = 0.85f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)),
+            shape = RoundedCornerShape(50),
+            modifier = Modifier
+                .padding(horizontal = 4.dp)
+                .semantics { contentDescription = semanticsText }
         ) {
-            Icon(
-                Icons.Default.Timer,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(Modifier.width(4.dp))
-            Text(
-                "$minutes:$seconds",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSecondaryContainer
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.Timer,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
         }
     }
 }
@@ -195,24 +367,64 @@ fun MiniPlayer(nav: NavController, vm: AppViewModel) {
     val track = current ?: return
     val isFavorite = track.id in favoriteIds
     val isDownloaded = downloaded.any { it.id == track.id && File(it.localPath).exists() }
-    val progress = if (duration > 0) min(position.toFloat() / duration.toFloat(), 1f) else 0f
+    val rawProgress = if (duration > 0) min(position.toFloat() / duration.toFloat(), 1f).coerceIn(0f, 1f) else 0f
+    val animatedProgress by animateFloatAsState(
+        targetValue = rawProgress,
+        animationSpec = tween(durationMillis = 250),
+        label = "mini-progress"
+    )
     var slideDirection by remember { mutableIntStateOf(1) }
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    val animatedDragOffset by animateFloatAsState(
+        targetValue = dragOffsetPx,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "mini-swipe-offset"
+    )
     val trackById = remember { mutableStateMapOf(track.id to track) }
-    LaunchedEffect(track) { trackById[track.id] = track }
+    val recentTrackIds = remember { ArrayDeque<String>().apply { addLast(track.id) } }
+    LaunchedEffect(track) {
+        trackById[track.id] = track
+        recentTrackIds.remove(track.id)
+        recentTrackIds.addLast(track.id)
+        while (recentTrackIds.size > 8) {
+            val oldest = recentTrackIds.removeFirst()
+            trackById.remove(oldest)
+        }
+    }
 
     Surface(
-        color = Color(0xFF282828),
-        shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp),
+        color = Color.Transparent,
+        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
         shadowElevation = 12.dp
     ) {
-        Column {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(OpenfyColors.MiniPlayerTop, OpenfyColors.MiniPlayerBottom)
+                    )
+                )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(OpenfyColors.HairlineDivider)
+            )
             Row(
                 Modifier
                     .fillMaxWidth()
                     .pointerInput(Unit) {
                         var totalDrag = 0f
                         detectHorizontalDragGestures(
-                            onDragStart = { totalDrag = 0f },
+                            onDragStart = {
+                                totalDrag = 0f
+                                dragOffsetPx = 0f
+                            },
                             onDragEnd = {
                                 when {
                                     totalDrag <= -56f -> {
@@ -224,20 +436,28 @@ fun MiniPlayer(nav: NavController, vm: AppViewModel) {
                                         PlayerController.previous()
                                     }
                                 }
+                                totalDrag = 0f
+                                dragOffsetPx = 0f
                             },
-                            onDragCancel = { totalDrag = 0f }
+                            onDragCancel = {
+                                totalDrag = 0f
+                                dragOffsetPx = 0f
+                            }
                         ) { change, dragAmount ->
                             change.consume()
                             totalDrag += dragAmount
+                            dragOffsetPx = totalDrag.coerceIn(-120f, 120f)
                         }
                     }
                     .clickable { nav.navigate("player") }
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AnimatedContent(
                     targetState = track.id,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .offset { IntOffset(animatedDragOffset.roundToInt(), 0) },
                     transitionSpec = {
                         if (slideDirection >= 0) {
                             (slideInHorizontally(initialOffsetX = { it }, animationSpec = tween(200)) + fadeIn(animationSpec = tween(200))) togetherWith
@@ -251,24 +471,27 @@ fun MiniPlayer(nav: NavController, vm: AppViewModel) {
                 ) { visibleId ->
                     val visibleTrack = trackById[visibleId] ?: track
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        if (!visibleTrack.thumbnailUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = visibleTrack.thumbnailUrl,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(46.dp).clip(RoundedCornerShape(4.dp))
-                            )
-                        } else {
-                            Spacer(Modifier.size(46.dp))
-                        }
-                        Spacer(Modifier.width(8.dp))
+                        TrackArtwork(
+                            url = visibleTrack.thumbnailUrl,
+                            size = 46.dp,
+                            corner = 8.dp
+                        )
+                        Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(
-                                visibleTrack.displayTitle,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                PlayingIndicator(
+                                    playing = playing,
+                                    modifier = Modifier.padding(end = 6.dp)
+                                )
+                                Text(
+                                    visibleTrack.displayTitle,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                            }
                             Text(
                                 visibleTrack.displayArtist,
                                 maxLines = 1,
@@ -306,13 +529,13 @@ fun MiniPlayer(nav: NavController, vm: AppViewModel) {
                         slideDirection = -1
                         PlayerController.previous()
                     },
-                    modifier = Modifier.size(38.dp)
+                    modifier = Modifier.size(36.dp)
                 ) {
                     Icon(Icons.Default.SkipPrevious, "Previous track")
                 }
                 IconButton(
                     onClick = { PlayerController.playPause() },
-                    modifier = Modifier.size(42.dp)
+                    modifier = Modifier.size(40.dp)
                 ) {
                     Icon(
                         if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -325,21 +548,20 @@ fun MiniPlayer(nav: NavController, vm: AppViewModel) {
                         slideDirection = 1
                         PlayerController.next()
                     },
-                    modifier = Modifier.size(38.dp)
+                    modifier = Modifier.size(36.dp)
                 ) {
                     Icon(Icons.Default.SkipNext, "Next track")
                 }
             }
             LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier.fillMaxWidth().height(2.dp),
+                progress = { animatedProgress },
+                modifier = Modifier.fillMaxWidth().height(2.5.dp),
                 color = MaterialTheme.colorScheme.primary,
-                trackColor = Color(0xFF3E3E3E)
+                trackColor = Color.White.copy(alpha = 0.12f)
             )
         }
     }
 }
-
 
 @Composable
 fun GenreArtwork(name: String, size: Dp, modifier: Modifier = Modifier) {
@@ -401,7 +623,6 @@ fun GenreArtwork(name: String, size: Dp, modifier: Modifier = Modifier) {
         )
     }
 }
-
 
 fun artworkForSize(url: String?, size: Int): String? {
     val u = url?.trim().orEmpty()
