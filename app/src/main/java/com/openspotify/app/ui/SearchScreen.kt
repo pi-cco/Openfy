@@ -1,17 +1,21 @@
-@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@file:OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 
 package com.openspotify.app.ui
 
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,44 +38,28 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Album
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
-import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -82,26 +70,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.navigation.NavController
-import coil.compose.AsyncImage
-import com.openspotify.app.R
 import com.openspotify.app.data.model.DownloadState
 import com.openspotify.app.data.model.SearchItem
 import com.openspotify.app.data.model.SearchItemKind
 import com.openspotify.app.data.model.Track
 import com.openspotify.app.data.search.UploadAgeFilterPolicy
+import com.openspotify.app.player.PlayerController
 
 @Composable
 fun SearchScreen(vm: AppViewModel, nav: NavController) {
@@ -120,6 +106,10 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
     val downloadedTracks by vm.library.collectAsState(initial = emptyList())
     val downloadQueue by vm.downloadQueue.collectAsState()
     val offlineOnly by vm.offlineOnly.collectAsState()
+    val currentTrack by PlayerController.currentTrack.collectAsState()
+    val isPlaying by PlayerController.isPlaying.collectAsState()
+    val bottomPadding = LocalBottomOverlayPadding.current
+
     val downloadedTrackIds = remember(downloadedTracks) { downloadedTracks.mapTo(mutableSetOf()) { it.id } }
     val downloadingTrackIds = remember(downloadQueue) {
         downloadQueue
@@ -128,32 +118,35 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
     }
     var kindFilter by remember { mutableStateOf<SearchItemKind?>(null) }
     var playlistTarget by remember { mutableStateOf<Track?>(null) }
-
+    var optionsTarget by remember { mutableStateOf<SearchItem?>(null) }
     var minUploadYears by remember { mutableStateOf<Int?>(null) }
     var showUploadFilter by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
-    val recentQueries = history.map { it.query }
-    val visibleRecent = if (!searchFocused) {
-        emptyList()
-    } else if (query.isBlank()) {
-        recentQueries.take(6)
-    } else {
-        recentQueries.filter { it.contains(query.trim(), ignoreCase = true) }.take(6)
+
+    val recentQueries = remember(history) { history.map { it.query } }
+    val visibleRecent = remember(searchFocused, query, recentQueries) {
+        if (!searchFocused) emptyList()
+        else if (query.isBlank()) recentQueries.take(6)
+        else recentQueries.filter { it.contains(query.trim(), ignoreCase = true) }.take(6)
     }
-    val recommendedQueries = listOf(
-        "Lo-fi beats",
-        "Jazz",
-        "Rock classics",
-        "Chill playlist",
-        "Pop hits",
-        "Pinguini Tattici Nucleari"
-    )
-    val visibleRecommended = if (searchFocused && query.isBlank()) {
-        recommendedQueries.filterNot { suggested ->
-            recentQueries.any { it.equals(suggested, ignoreCase = true) }
-        }.take(5)
-    } else {
-        emptyList()
+    val browseCategories = remember {
+        listOf(
+            "Lo-fi beats",
+            "Pop hits",
+            "Rock classics",
+            "Hip-Hop",
+            "Jazz",
+            "Chill playlist",
+            "Electronic",
+            "Pinguini Tattici Nucleari"
+        )
+    }
+    val visibleRecommended = remember(searchFocused, query, recentQueries) {
+        if (searchFocused && query.isBlank()) {
+            browseCategories.filterNot { suggested ->
+                recentQueries.any { it.equals(suggested, ignoreCase = true) }
+            }.take(5)
+        } else emptyList()
     }
 
     fun chooseSuggestion(value: String) {
@@ -168,9 +161,7 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
         vm.search()
     }
 
-    LaunchedEffect(Unit) {
-        vm.refreshProviders()
-    }
+    LaunchedEffect(Unit) { vm.refreshProviders() }
 
     val focusRequests by vm.searchFocusRequests.collectAsState()
     LaunchedEffect(focusRequests) {
@@ -179,101 +170,53 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
         }
     }
 
-    Scaffold(
-        containerColor = OpenfyColors.Background,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Image(
-                            painter = painterResource(id = R.mipmap.ic_launcher_foreground),
-                            contentDescription = "Openfy",
-                            modifier = Modifier.size(28.dp).clip(RoundedCornerShape(6.dp))
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Search online", fontWeight = FontWeight.Bold)
-                    }
-                },
-                actions = {
-                    SleepTimerStatus()
-                    DownloadStatusControl(vm)
-                    AudioOutputPickerButton()
-                    OfflineOnlyToggle(vm)
-                    TopBarMenu(vm)
-                }
-            )
-        }
-    ) { padding ->
-        if (offlineOnly) {
-            Box(
-                Modifier.fillMaxSize().padding(padding).padding(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        Icons.Default.CloudOff,
-                        contentDescription = null,
-                        modifier = Modifier.size(48.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "Online search is disabled",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Offline only is on. Turn it off with the cloud toggle above to search YouTube, or use Library / Favourites for downloaded music.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            return@Scaffold
-        }
-
+    OpenfyAmbientBackground(accent = Color(0xFF157A56), accentAlpha = 0.16f) {
         Column(
-            Modifier
+            modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 12.dp)
-                .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {
+                .clickable(
+                    indication = null,
+                    interactionSource = remember { MutableInteractionSource() }
+                ) {
                     searchFocused = false
                     focusManager.clearFocus()
                 }
         ) {
-            OutlinedTextField(
+            OpenfyScreenHeader(
+                title = "Search",
+                actions = {
+                    SleepTimerStatus()
+                    DownloadStatusControl(vm)
+                    OfflineOnlyToggle(vm)
+                    TopBarMenu(vm)
+                }
+            )
+
+            if (offlineOnly) {
+                OpenfyEmptyState(
+                    icon = Icons.Rounded.CloudOff,
+                    title = "You're offline",
+                    subtitle = "Offline-only mode is enabled. Switch back online to search and stream new tracks.",
+                    actionLabel = "Go online",
+                    onAction = { vm.setOfflineOnly(false) },
+                    modifier = Modifier.padding(bottom = bottomPadding)
+                )
+                return@OpenfyAmbientBackground
+            }
+
+            OpenfyPillSearchBar(
                 value = query,
                 onValueChange = { vm.onQueryChanged(it) },
-                placeholder = { Text("Artists, songs, albums or playlists") },
-                singleLine = true,
-                shape = RoundedCornerShape(28.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = OpenfyColors.CardSurface,
-                    unfocusedContainerColor = OpenfyColors.CardSurface,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                    unfocusedBorderColor = OpenfyColors.HairlineDivider
-                ),
-                leadingIcon = { Icon(Icons.Default.Search, null) },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
-                trailingIcon = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { vm.setQuery(""); searchFocused = false }) {
-                                Icon(Icons.Default.Close, "Clear search text")
-                            }
-                        }
-                        IconButton(onClick = { submitSearch() }) {
-                            Icon(Icons.Default.Search, "Search", tint = MaterialTheme.colorScheme.primary)
-                        }
-                    }
+                placeholder = "What do you want to listen to?",
+                onSubmit = ::submitSearch,
+                onClear = {
+                    vm.setQuery("")
+                    searchFocused = false
                 },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp)
-                    .focusRequester(searchFocusRequester)
-                    .onFocusChanged { searchFocused = it.isFocused }
+                onFocusChanged = { searchFocused = it },
+                showSubmitButton = true,
+                fieldModifier = Modifier.focusRequester(searchFocusRequester),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
             )
 
             Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -283,278 +226,269 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
                         enter = fadeIn(tween(180)) + expandVertically(tween(180)),
                         exit = fadeOut(tween(140)) + shrinkVertically(tween(140))
                     ) {
-                        Surface(
-                            color = OpenfyColors.CardSurface,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)),
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(OpenfyColors.CardSurface)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    "${selected.size} selected",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Button(
-                                    onClick = vm::playSelected,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Stream")
-                                }
-                                Button(
-                                    onClick = vm::downloadSelected,
-                                    enabled = !loading,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Icon(Icons.Default.Download, null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Download")
-                                }
-                                IconButton(
-                                    onClick = vm::clearSelection,
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Icon(Icons.Default.Close, "Clear selection")
-                                }
-                            }
+                            Text(
+                                text = "${selected.size} selected",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = OpenfyColors.TextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OpenfyPrimaryPillButton(
+                                text = "Stream",
+                                icon = Icons.Rounded.PlayArrow,
+                                onClick = vm::playSelected,
+                                modifier = Modifier.height(36.dp)
+                            )
+                            OpenfyCircleIconButton(
+                                icon = Icons.Rounded.Download,
+                                contentDescription = "Download selected",
+                                onClick = vm::downloadSelected,
+                                enabled = !loading,
+                                size = 36.dp,
+                                containerColor = OpenfyColors.InteractiveSurface
+                            )
+                            OpenfyCircleIconButton(
+                                icon = Icons.Rounded.Close,
+                                contentDescription = "Clear selection",
+                                onClick = vm::clearSelection,
+                                size = 34.dp,
+                                containerColor = Color.Transparent
+                            )
                         }
                     }
 
                     if (loading) {
-                        Spacer(Modifier.height(10.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Searching…", style = MaterialTheme.typography.bodySmall)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = OpenfyColors.BrightHighlight
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "Searching…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OpenfyColors.TextSecondary
+                            )
                         }
                     }
 
                     if (message.isNotBlank()) {
-                        Spacer(Modifier.height(6.dp))
                         Text(
-                            message,
-                            color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.bodySmall
+                            text = message,
+                            color = if (isError) OpenfyColors.ErrorRed else OpenfyColors.BrightHighlight,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
                         )
                     }
 
                     if (items.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            item {
-                                FilterChip(
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(top = 8.dp, bottom = 6.dp)
+                        ) {
+                            item(key = "filter-all") {
+                                OpenfyPillChip(
+                                    label = "All",
                                     selected = kindFilter == null,
-                                    onClick = { kindFilter = null },
-                                    label = { Text("All (${items.size})") }
+                                    onClick = { kindFilter = null }
                                 )
                             }
-                            items(SearchItemKind.values()) { kind ->
+                            items(SearchItemKind.values(), key = { it.name }) { kind ->
                                 val count = items.count { it.kind == kind }
                                 if (count > 0) {
-                                    FilterChip(
+                                    OpenfyPillChip(
+                                        label = "${kind.label}s",
                                         selected = kindFilter == kind,
-                                        onClick = { kindFilter = kind },
-                                        label = { Text("${kind.label}s ($count)") }
+                                        onClick = { kindFilter = if (kindFilter == kind) null else kind }
                                     )
                                 }
                             }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            FilterChip(
-                                selected = minUploadYears != null,
-                                onClick = { showUploadFilter = true },
-                                label = {
-                                    Text(
-                                        if (minUploadYears == null) "Upload date: Any"
-                                        else "Older than ${minUploadYears}y"
-                                    )
-                                }
-                            )
-                            if (minUploadYears != null) {
-                                Spacer(Modifier.width(8.dp))
-                                TextButton(onClick = { minUploadYears = null }) { Text("Clear") }
+                            item(key = "filter-age") {
+                                OpenfyPillChip(
+                                    label = if (minUploadYears == null) "Upload date" else ">${minUploadYears}y",
+                                    leadingIcon = Icons.Rounded.Tune,
+                                    selected = minUploadYears != null,
+                                    onClick = { showUploadFilter = true }
+                                )
                             }
                         }
                     }
 
-                    val kindFiltered = if (kindFilter == null) items else items.filter { it.kind == kindFilter }
-                    val visibleItems = kindFiltered.filter { item ->
-                        if (item.kind != SearchItemKind.SONG) true
-                        else UploadAgeFilterPolicy.matchesMinUploadYears(item.publishedTime, minUploadYears)
+                    val kindFiltered = remember(items, kindFilter) {
+                        if (kindFilter == null) items else items.filter { it.kind == kindFilter }
+                    }
+                    val visibleItems = remember(kindFiltered, minUploadYears) {
+                        kindFiltered.filter { item ->
+                            if (item.kind != SearchItemKind.SONG) true
+                            else UploadAgeFilterPolicy.matchesMinUploadYears(item.publishedTime, minUploadYears)
+                        }
                     }
 
-                    if (items.isEmpty() && !loading) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(vertical = 16.dp)
-                        ) {
-                            if (query.isBlank()) {
-                                Text(
-                                    "Discover online",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    "Stream instantly or download songs, albums, and playlists.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (recentQueries.isNotEmpty()) {
-                                    Spacer(Modifier.height(16.dp))
-                                    Text(
-                                        "Recent searches",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(Modifier.height(8.dp))
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    when {
+                        items.isEmpty() && !loading && query.isBlank() -> {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = bottomPadding)
+                            ) {
+                                // Keep item 0 keyed stably so async Room emissions never shift scroll anchor.
+                                item(key = "recent-section") {
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = recentQueries.isNotEmpty(),
+                                        enter = fadeIn(tween(180)) + expandVertically(tween(180)),
+                                        exit = fadeOut(tween(120)) + shrinkVertically(tween(140))
                                     ) {
-                                        recentQueries.take(6).forEach { value ->
-                                            AssistChip(
-                                                onClick = { chooseSuggestion(value) },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        Icons.Default.History,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                },
-                                                label = { Text(value, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                                            )
-                                        }
-                                    }
-                                }
-                                Spacer(Modifier.height(16.dp))
-                                Text(
-                                    "Try searching for",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    recommendedQueries.forEach { value ->
-                                        AssistChip(
-                                            onClick = { chooseSuggestion(value) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Default.Search,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            },
-                                            label = { Text(value) }
-                                        )
-                                    }
-                                }
-                            } else if (message.isBlank()) {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Icon(
-                                            Icons.Default.Search,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(44.dp)
-                                        )
-                                        Spacer(Modifier.height(10.dp))
-                                        Text(
-                                            "No results for \"$query\"",
-                                            style = MaterialTheme.typography.titleMedium
-                                        )
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(
-                                            "Try different keywords or check your spelling.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    } else if (visibleItems.isEmpty() && !loading) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    "No results match the active filters",
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                TextButton(onClick = {
-                                    kindFilter = null
-                                    minUploadYears = null
-                                }) {
-                                    Text("Reset filters")
-                                }
-                            }
-                        }
-                    } else {
-                        val listState = rememberLazyListState()
-                        LaunchedEffect(listState.isScrollInProgress) {
-                            if (listState.isScrollInProgress && (visibleRecent.isNotEmpty() || visibleRecommended.isNotEmpty())) {
-                                searchFocused = false
-                                focusManager.clearFocus()
-                            }
-                        }
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 16.dp)
-                        ) {
-                            for (kind in SearchItemKind.values()) {
-                                val section = visibleItems.filter { it.kind == kind }
-                                if (section.isEmpty()) continue
-                                item(key = "header-${kind.name}") {
-                                    SectionHeading("${kind.label}s (${section.size})")
-                                    if (kind != SearchItemKind.SONG) Spacer(Modifier.height(4.dp))
-                                }
-                                if (kind == SearchItemKind.SONG) {
-                                    items(section, key = { it.key }) { item ->
-                                        val trackId = item.track?.id ?: item.id
-                                        SongRow(
-                                            item = item,
-                                            checked = item.key in selected,
-                                            isDownloaded = trackId in downloadedTrackIds,
-                                            isDownloading = trackId in downloadingTrackIds,
-                                            vm = vm,
-                                            onAddToPlaylist = { playlistTarget = it }
-                                        )
-                                    }
-                                } else {
-                                    item(key = "row-${kind.name}") {
-                                        LazyRow(
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                            contentPadding = PaddingValues(horizontal = 4.dp)
-                                        ) {
-                                            items(section, key = { it.key }) { item ->
-                                                CollectionCard(
-                                                    item = item,
-                                                    onOpen = {
-                                                        if (item.kind == SearchItemKind.ARTIST) {
-                                                            nav.navigate("artist/${Uri.encode(item.title)}")
-                                                        } else {
-                                                            item.collection?.let(vm::showCollection)
-                                                        }
-                                                    },
-                                                    onDownload = {
-                                                        item.collection?.let(vm::downloadCollection)
+                                        Column(Modifier.fillMaxWidth()) {
+                                            SectionHeading(
+                                                title = "Recent searches",
+                                                action = {
+                                                    TextButton(onClick = vm::clearHistory) {
+                                                        Text("Clear", color = OpenfyColors.TextSecondary, style = MaterialTheme.typography.labelLarge)
                                                     }
-                                                )
+                                                }
+                                            )
+                                            FlowRow(
+                                                modifier = Modifier.padding(horizontal = 16.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                recentQueries.take(6).forEach { value ->
+                                                    OpenfyPillChip(
+                                                        label = value,
+                                                        leadingIcon = Icons.Rounded.History,
+                                                        selected = false,
+                                                        onClick = { chooseSuggestion(value) }
+                                                    )
+                                                }
                                             }
                                         }
-                                        Spacer(Modifier.height(10.dp))
+                                    }
+                                }
+                                item(key = "browse-heading") {
+                                    SectionHeading("Browse all")
+                                }
+                                val indexedCategories = browseCategories.mapIndexed { idx, cat -> idx to cat }
+                                items(indexedCategories.chunked(2), key = { pair -> pair.joinToString("-") { it.second } }) { pair ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 5.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        pair.forEach { (idx, cat) ->
+                                            BrowseCategoryTile(
+                                                title = cat,
+                                                paletteIndex = idx,
+                                                onClick = { chooseSuggestion(cat) },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                        items.isEmpty() && !loading && message.isBlank() -> {
+                            OpenfyEmptyState(
+                                icon = Icons.Rounded.Search,
+                                title = "No results for \"$query\"",
+                                subtitle = "Check the spelling or try different keywords.",
+                                modifier = Modifier.padding(bottom = bottomPadding)
+                            )
+                        }
+                        visibleItems.isEmpty() && !loading && items.isNotEmpty() -> {
+                            OpenfyEmptyState(
+                                icon = Icons.Rounded.Tune,
+                                title = "Nothing matches these filters",
+                                subtitle = "Clear your active filters to see all ${items.size} results.",
+                                actionLabel = "Reset filters",
+                                onAction = {
+                                    kindFilter = null
+                                    minUploadYears = null
+                                },
+                                modifier = Modifier.padding(bottom = bottomPadding)
+                            )
+                        }
+                        else -> {
+                            val listState = rememberLazyListState()
+                            val selectionActive = selected.isNotEmpty()
+                            LaunchedEffect(listState.isScrollInProgress) {
+                                if (listState.isScrollInProgress && (visibleRecent.isNotEmpty() || visibleRecommended.isNotEmpty())) {
+                                    searchFocused = false
+                                    focusManager.clearFocus()
+                                }
+                            }
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = bottomPadding)
+                            ) {
+                                for (kind in SearchItemKind.values()) {
+                                    val section = visibleItems.filter { it.kind == kind }
+                                    if (section.isEmpty()) continue
+                                    item(key = "header-${kind.name}") {
+                                        SectionHeading(
+                                            title = "${kind.label}s",
+                                            action = {
+                                                Text(
+                                                    text = "${section.size}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = OpenfyColors.TextTertiary
+                                                )
+                                            }
+                                        )
+                                    }
+                                    if (kind == SearchItemKind.SONG) {
+                                        items(section, key = { it.key }) { item ->
+                                            val trackId = item.track?.id ?: item.id
+                                            SongRow(
+                                                item = item,
+                                                selectionActive = selectionActive,
+                                                checked = item.key in selected,
+                                                isCurrent = currentTrack?.id == trackId,
+                                                isPlaying = isPlaying,
+                                                isDownloaded = trackId in downloadedTrackIds,
+                                                isDownloading = trackId in downloadingTrackIds,
+                                                vm = vm,
+                                                onOpenOptions = { optionsTarget = item }
+                                            )
+                                        }
+                                    } else {
+                                        item(key = "row-${kind.name}") {
+                                            LazyRow(
+                                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                                contentPadding = PaddingValues(horizontal = 16.dp)
+                                            ) {
+                                                items(section, key = { it.key }) { item ->
+                                                    CollectionCard(
+                                                        item = item,
+                                                        onOpen = {
+                                                            if (item.kind == SearchItemKind.ARTIST) {
+                                                                nav.navigate("artist/${Uri.encode(item.title)}")
+                                                            } else {
+                                                                item.collection?.let(vm::showCollection)
+                                                            }
+                                                        },
+                                                        onDownload = {
+                                                            item.collection?.let(vm::downloadCollection)
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -562,38 +496,43 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
                     }
                 }
 
+                // Floating live suggestions overlay when search bar is focused
                 androidx.compose.animation.AnimatedVisibility(
                     visible = visibleRecent.isNotEmpty() || visibleRecommended.isNotEmpty(),
-                    enter = fadeIn(tween(150)) + expandVertically(tween(180)),
-                    exit = fadeOut(tween(120)) + shrinkVertically(tween(140)),
-                    modifier = Modifier.zIndex(8f)
+                    enter = fadeIn(tween(140)) + expandVertically(tween(170)),
+                    exit = fadeOut(tween(110)) + shrinkVertically(tween(130)),
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .zIndex(8f)
                 ) {
-                    Card(
+                    val shape = RoundedCornerShape(18.dp)
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 4.dp)
-                            .heightIn(max = 340.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = OpenfyColors.CardSurface
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, OpenfyColors.HairlineDivider)
+                            .heightIn(max = 360.dp)
+                            .shadow(20.dp, shape)
+                            .clip(shape)
+                            .background(OpenfyColors.SheetSurface)
+                            .border(0.75.dp, Color.White.copy(alpha = 0.08f), shape)
                     ) {
-                        LazyColumn {
+                        LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
                             if (visibleRecent.isNotEmpty()) {
-                                item {
+                                item(key = "sug-recent-hdr") {
                                     Row(
-                                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            if (query.isBlank()) "Recent searches" else "Matching searches",
-                                            style = MaterialTheme.typography.titleSmall,
+                                            text = if (query.isBlank()) "RECENT" else "MATCHING",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = OpenfyColors.TextTertiary,
                                             modifier = Modifier.weight(1f)
                                         )
                                         if (query.isBlank()) {
-                                            IconButton(onClick = vm::clearHistory) {
-                                                Icon(Icons.Default.Close, "Clear search history")
+                                            TextButton(onClick = vm::clearHistory) {
+                                                Text("Clear", style = MaterialTheme.typography.labelMedium, color = OpenfyColors.TextSecondary)
                                             }
                                         }
                                     }
@@ -603,11 +542,12 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
                                 }
                             }
                             if (visibleRecommended.isNotEmpty()) {
-                                item {
+                                item(key = "sug-rec-hdr") {
                                     Text(
-                                        "Recommended",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                        text = "POPULAR",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = OpenfyColors.TextTertiary,
+                                        modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 4.dp)
                                     )
                                 }
                                 items(visibleRecommended, key = { "recommended-$it" }) { value ->
@@ -622,153 +562,118 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
     }
 
     if (showUploadFilter) {
-        val current = minUploadYears ?: 1
-        var yearsText by remember { mutableStateOf(current.toString()) }
-        AlertDialog(
-            onDismissRequest = { showUploadFilter = false },
-            containerColor = OpenfyColors.ElevatedSurface,
-            shape = RoundedCornerShape(16.dp),
-            title = { Text("Upload date filter") },
-            text = {
-                Column {
-                    Text(
-                        "Show songs older than a number of years. Useful to avoid very recent AI-generated uploads.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+        var yearsText by remember { mutableStateOf((minUploadYears ?: 0).takeIf { it > 0 }?.toString().orEmpty()) }
+        OpenfyModalSheet(onDismissRequest = { showUploadFilter = false }) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                Spacer(Modifier.height(6.dp))
+                Text("Upload date filter", style = MaterialTheme.typography.headlineSmall, color = OpenfyColors.TextPrimary)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Show songs older than a chosen number of years to skip very recent uploads.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OpenfyColors.TextSecondary
+                )
+                Spacer(Modifier.height(14.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OpenfyPillChip(
+                        label = "Any time",
+                        selected = yearsText.isBlank(),
+                        onClick = { yearsText = "" }
                     )
-                    Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = yearsText,
-                        onValueChange = { yearsText = it.filter { c -> c.isDigit() }.take(2) },
-                        label = { Text("Minimum age (years)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth()
+                    listOf(1, 3, 5, 10).forEach { yr ->
+                        OpenfyPillChip(
+                            label = "Older than ${yr}y",
+                            selected = yearsText == yr.toString(),
+                            onClick = { yearsText = yr.toString() }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                OpenfyTextField(
+                    value = yearsText,
+                    onValueChange = { yearsText = it.filter { c -> c.isDigit() }.take(2) },
+                    label = "Custom minimum age (years)",
+                    placeholder = "e.g. 2",
+                    keyboardType = KeyboardType.Number
+                )
+                Spacer(Modifier.height(18.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OpenfyTonalPillButton(
+                        text = "Reset",
+                        onClick = {
+                            minUploadYears = null
+                            showUploadFilter = false
+                        },
+                        modifier = Modifier.weight(1f)
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Examples: 1 = older than 1 year, 5 = older than 5 years.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    OpenfyPrimaryPillButton(
+                        text = "Apply",
+                        onClick = {
+                            val v = yearsText.toIntOrNull()?.coerceIn(0, 50)
+                            minUploadYears = if (v == null || v <= 0) null else v
+                            showUploadFilter = false
+                        },
+                        modifier = Modifier.weight(1f)
                     )
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val v = yearsText.toIntOrNull()?.coerceIn(0, 50)
-                    minUploadYears = if (v == null || v <= 0) null else v
-                    showUploadFilter = false
-                }) { Text("Apply") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = { minUploadYears = null; showUploadFilter = false }) { Text("Any") }
-                    TextButton(onClick = { showUploadFilter = false }) { Text("Cancel") }
-                }
+                Spacer(Modifier.height(14.dp))
             }
-        )
+        }
     }
 
     val collection = openCollection
     if (collection != null) {
-        AlertDialog(
-            onDismissRequest = vm::closeCollection,
-            containerColor = OpenfyColors.ElevatedSurface,
-            shape = RoundedCornerShape(16.dp),
-            title = { Text("${collection.kind.label}: ${collection.title}") },
-            text = {
-                Column {
-                    if (collectionLoading && collectionTracks.isEmpty()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Loading songs...", style = MaterialTheme.typography.bodySmall)
-                        }
-                    } else if (collectionTracks.isEmpty()) {
-                        Text("No songs found.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        val downloadedCount = collectionTracks.count { it.id in downloadedTrackIds }
-                        Text(
-                            "${collectionTracks.size} songs · $downloadedCount downloaded",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        LazyColumn(Modifier.heightIn(max = 380.dp)) {
-                            items(collectionTracks, key = { it.id }) { track ->
-                                LaunchedEffect(track.id) {
-                                    vm.preloadTrack(track)
-                                }
-                                val isDownloaded = track.id in downloadedTrackIds
-                                val isDownloading = track.id in downloadingTrackIds
-                                Row(
-                                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    TrackArtwork(url = track.thumbnailUrl, size = 40.dp, corner = 6.dp)
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            track.displayTitle,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            color = if (isDownloaded) {
-                                                MaterialTheme.colorScheme.onSurface
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
-                                            }
-                                        )
-                                        Text(
-                                            listOf(track.displayArtist, track.durationText).filter { it.isNotBlank() }.joinToString(" • "),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                                alpha = if (isDownloaded) 1f else 0.7f
-                                            ),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    when {
-                                        isDownloaded -> Icon(
-                                            Icons.Default.CheckCircle,
-                                            contentDescription = "Downloaded",
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                        isDownloading -> CircularProgressIndicator(
-                                            Modifier.padding(12.dp).size(24.dp),
-                                            strokeWidth = 2.dp
-                                        )
-                                        else -> IconButton(onClick = { vm.downloadTrack(track) }) {
-                                            Icon(Icons.Default.Download, "Download ${track.displayTitle}")
-                                        }
-                                    }
-                                    IconButton(onClick = { vm.play(track, collectionTracks) }) {
-                                        Icon(Icons.Default.PlayArrow, "Play ${track.displayTitle}")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+        CollectionPreviewSheet(
+            title = collection.title,
+            kindLabel = collection.kind.label,
+            artworkUrl = collection.thumbnailUrl,
+            tracks = collectionTracks,
+            loading = collectionLoading,
+            downloadedTrackIds = downloadedTrackIds,
+            downloadingTrackIds = downloadingTrackIds,
+            onPlayAll = {
+                vm.playCollection(collection)
+                vm.closeCollection()
             },
-            confirmButton = {
-                TextButton(
-                    onClick = { vm.downloadCollection(collection) },
-                    enabled = collectionTracks.isNotEmpty() && !collectionLoading
-                ) { Text("Download all (${collectionTracks.size})") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(
-                        onClick = {
-                            vm.playCollection(collection)
-                            vm.closeCollection()
-                        },
-                        enabled = collectionTracks.isNotEmpty()
-                    ) { Text("Play all") }
-                    TextButton(onClick = vm::closeCollection) { Text("Close") }
+            onDownloadAll = { vm.downloadCollection(collection) },
+            onPlayTrack = { track -> vm.play(track, collectionTracks) },
+            onDownloadTrack = { track -> vm.downloadTrack(track) },
+            onPreloadTrack = { track -> vm.preloadTrack(track) },
+            onDismiss = vm::closeCollection
+        )
+    }
+
+    val activeOption = optionsTarget
+    if (activeOption != null && activeOption.track != null) {
+        val track = activeOption.track
+        val isDownloaded = track.id in downloadedTrackIds
+        val isDownloading = track.id in downloadingTrackIds
+        TrackOptionsSheet(
+            title = track.displayTitle,
+            subtitle = track.displayArtist,
+            artworkUrl = activeOption.thumbnailUrl,
+            actions = buildList {
+                add(SheetAction("Play now", Icons.Rounded.PlayArrow) { vm.play(track) })
+                add(SheetAction("Play next", Icons.AutoMirrored.Rounded.QueueMusic) { vm.playNextInQueue(track) })
+                add(SheetAction("Add to queue", Icons.AutoMirrored.Rounded.PlaylistPlay) { vm.enqueueTrack(track) })
+                add(SheetAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd) { playlistTarget = track })
+                if (!isDownloaded && !isDownloading) {
+                    add(SheetAction("Download", Icons.Rounded.Download) { vm.downloadTrack(track) })
                 }
-            }
+                add(
+                    SheetAction(
+                        if (activeOption.key in selected) "Deselect" else "Select multiple",
+                        Icons.Rounded.Check
+                    ) { vm.toggleSelected(activeOption.key) }
+                )
+            },
+            onDismiss = { optionsTarget = null }
         )
     }
 
@@ -784,117 +689,141 @@ private fun SuggestionRow(text: String, recent: Boolean, onClick: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            if (recent) Icons.Default.History else Icons.Default.Search,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(OpenfyColors.SubtleGlass),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (recent) Icons.Rounded.History else Icons.Rounded.Search,
+                contentDescription = null,
+                tint = OpenfyColors.TextSecondary,
+                modifier = Modifier.size(16.dp)
+            )
+        }
         Spacer(Modifier.width(12.dp))
-        Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = OpenfyColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
 @Composable
 private fun SongRow(
     item: SearchItem,
+    selectionActive: Boolean,
     checked: Boolean,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
     isDownloaded: Boolean,
     isDownloading: Boolean,
     vm: AppViewModel,
-    onAddToPlaylist: (Track) -> Unit
+    onOpenOptions: () -> Unit
 ) {
     val track = item.track ?: return
-    var menuOpen by remember { mutableStateOf(false) }
-
-    LaunchedEffect(track.id) {
-        vm.preloadTrack(track)
-    }
+    LaunchedEffect(track.id) { vm.preloadTrack(track) }
 
     Row(
-        Modifier
+        modifier = Modifier
             .fillMaxWidth()
-            .clickable { vm.play(track) }
-            .padding(horizontal = 4.dp, vertical = 6.dp),
+            .background(if (checked) OpenfyColors.PrimaryAccent.copy(alpha = 0.12f) else Color.Transparent)
+            .combinedClickable(
+                onClick = {
+                    if (selectionActive) vm.toggleSelected(item.key) else vm.play(track)
+                },
+                onLongClick = { vm.toggleSelected(item.key) }
+            )
+            .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Checkbox(checked = checked, onCheckedChange = { vm.toggleSelected(item.key) })
-        Spacer(Modifier.width(4.dp))
-        TrackArtwork(url = item.thumbnailUrl, size = 48.dp, corner = 8.dp)
-        Spacer(Modifier.width(10.dp))
+        AnimatedVisibility(
+            visible = selectionActive,
+            enter = fadeIn(tween(140)) + expandHorizontally(tween(160)),
+            exit = fadeOut(tween(120)) + shrinkHorizontally(tween(140))
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(if (checked) OpenfyColors.BrightHighlight else Color.Transparent)
+                        .border(
+                            width = 1.6.dp,
+                            color = if (checked) OpenfyColors.BrightHighlight else OpenfyColors.TextTertiary,
+                            shape = CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (checked) {
+                        Icon(
+                            Icons.Rounded.Check,
+                            contentDescription = "Selected",
+                            tint = Color.Black,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+            }
+        }
+
+        TrackArtwork(url = item.thumbnailUrl, size = 50.dp, corner = 8.dp)
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(
-                track.displayTitle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                fontWeight = FontWeight.Medium
-            )
-            val dur = track.durationText.takeIf { track.durationSeconds > 0 && it.isNotBlank() }
-            val base = item.subtitle.ifBlank { "Song • ${track.displayArtist}" }
-            Text(
-                if (dur == null) base else "$base • $dur",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            val published = item.publishedTime
-            if (!published.isNullOrBlank()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isCurrent) {
+                    PlayingIndicator(playing = isPlaying, modifier = Modifier.padding(end = 6.dp))
+                }
                 Text(
-                    published,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                    maxLines = 1
+                    text = track.displayTitle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
+                    color = if (isCurrent) OpenfyColors.BrightHighlight else OpenfyColors.TextPrimary
                 )
             }
-        }
-        when {
-            isDownloaded -> Icon(
-                Icons.Default.CheckCircle,
-                contentDescription = "Downloaded",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 6.dp).size(20.dp)
-            )
-            isDownloading -> CircularProgressIndicator(
-                modifier = Modifier.padding(horizontal = 6.dp).size(20.dp),
-                strokeWidth = 2.dp
-            )
-        }
-        Box {
-            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Default.MoreVert, contentDescription = "More options")
-            }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Default.PlayArrow, null) },
-                    text = { Text("Play") },
-                    onClick = { menuOpen = false; vm.play(track) }
-                )
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) },
-                    text = { Text("Play next") },
-                    onClick = { menuOpen = false; vm.playNextInQueue(track) }
-                )
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, null) },
-                    text = { Text("Add to queue") },
-                    onClick = { menuOpen = false; vm.enqueueTrack(track) }
-                )
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
-                    text = { Text("Add to playlist") },
-                    onClick = { menuOpen = false; onAddToPlaylist(track) }
-                )
-                if (!isDownloaded && !isDownloading) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.Download, null) },
-                        text = { Text("Download") },
-                        onClick = { menuOpen = false; vm.downloadTrack(track) }
+            Spacer(Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isDownloaded) {
+                    DownloadedMiniBadge(modifier = Modifier.padding(end = 6.dp))
+                } else if (isDownloading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.padding(end = 6.dp).size(12.dp),
+                        strokeWidth = 1.6.dp,
+                        color = OpenfyColors.BrightHighlight
                     )
                 }
+                val dur = track.durationText.takeIf { track.durationSeconds > 0 && it.isNotBlank() }
+                val base = item.subtitle.ifBlank { track.displayArtist }
+                val meta = listOfNotNull(base, dur, item.publishedTime?.takeIf { it.isNotBlank() })
+                    .joinToString(" · ")
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OpenfyColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
+        }
+        IconButton(onClick = onOpenOptions, modifier = Modifier.size(40.dp)) {
+            Icon(
+                imageVector = Icons.Rounded.MoreVert,
+                contentDescription = "More options",
+                tint = OpenfyColors.TextSecondary,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }
@@ -907,72 +836,75 @@ private fun CollectionCard(
     modifier: Modifier = Modifier
 ) {
     val isArtist = item.kind == SearchItemKind.ARTIST
-    Card(
-        modifier.width(176.dp).clickable { onOpen() },
-        colors = CardDefaults.cardColors(containerColor = OpenfyColors.CardSurface),
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, OpenfyColors.HairlineDivider)
+    val artShape = if (isArtist) CircleShape else RoundedCornerShape(10.dp)
+    Column(
+        modifier = modifier
+            .width(142.dp)
+            .pressableScale(0.97f, onClick = onOpen),
+        horizontalAlignment = if (isArtist) Alignment.CenterHorizontally else Alignment.Start
     ) {
-        Column(Modifier.padding(10.dp)) {
+        Box(modifier = Modifier.size(142.dp)) {
             if (!item.thumbnailUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = artworkForSize(item.thumbnailUrl, 480),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = if (isArtist) {
-                        Modifier.size(104.dp).align(Alignment.CenterHorizontally).clip(CircleShape)
-                    } else {
-                        Modifier.fillMaxWidth().height(104.dp).clip(RoundedCornerShape(8.dp))
-                    }
+                TrackArtwork(
+                    url = item.thumbnailUrl,
+                    size = 142.dp,
+                    shape = artShape,
+                    modifier = Modifier.shadow(10.dp, artShape)
                 )
             } else {
                 Box(
-                    modifier = if (isArtist) {
-                        Modifier.size(104.dp).align(Alignment.CenterHorizontally).clip(CircleShape)
-                    } else {
-                        Modifier.fillMaxWidth().height(104.dp).clip(RoundedCornerShape(8.dp))
-                    },
+                    modifier = Modifier
+                        .size(142.dp)
+                        .clip(artShape)
+                        .background(OpenfyColors.CardSurface),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = when (item.kind) {
-                            SearchItemKind.ALBUM -> Icons.Default.Album
-                            SearchItemKind.ARTIST -> Icons.Default.Person
-                            SearchItemKind.PLAYLIST -> Icons.AutoMirrored.Filled.PlaylistPlay
-                            SearchItemKind.SONG -> Icons.Default.MusicNote
+                            SearchItemKind.ALBUM -> Icons.Rounded.Album
+                            SearchItemKind.ARTIST -> Icons.Rounded.Person
+                            SearchItemKind.PLAYLIST -> Icons.AutoMirrored.Rounded.PlaylistPlay
+                            SearchItemKind.SONG -> Icons.Rounded.MusicNote
                         },
                         contentDescription = null,
-                        modifier = Modifier.size(48.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        modifier = Modifier.size(44.dp),
+                        tint = OpenfyColors.TextTertiary
                     )
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                item.title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                if (item.subtitle.isBlank()) item.kind.label else "${item.kind.label} · ${item.subtitle}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onOpen, modifier = Modifier.weight(1f)) {
-                    Text(if (isArtist) "Open artist" else "Open")
-                }
-                if (!isArtist && item.collection != null) {
-                    IconButton(onClick = onDownload) {
-                        Icon(Icons.Default.Download, "Download ${item.kind.label} ${item.title}")
-                    }
-                }
+            if (!isArtist && item.collection != null) {
+                OpenfyCircleIconButton(
+                    icon = Icons.Rounded.Download,
+                    contentDescription = "Download ${item.kind.label} ${item.title}",
+                    onClick = onDownload,
+                    size = 34.dp,
+                    iconSize = 17.dp,
+                    containerColor = Color.Black.copy(alpha = 0.65f),
+                    contentColor = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                )
             }
         }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = item.title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = OpenfyColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = if (isArtist) TextAlign.Center else TextAlign.Start
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = if (item.subtitle.isBlank()) item.kind.label else "${item.kind.label} · ${item.subtitle}",
+            style = MaterialTheme.typography.bodySmall,
+            color = OpenfyColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = if (isArtist) TextAlign.Center else TextAlign.Start
+        )
     }
 }

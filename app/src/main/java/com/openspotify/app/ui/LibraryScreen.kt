@@ -1,19 +1,24 @@
-@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@file:OptIn(ExperimentalFoundationApi::class)
 
 package com.openspotify.app.ui
 
 import android.content.Context
 import android.net.Uri
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,52 +31,40 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
-import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScrollableTabRow
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -83,8 +76,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
@@ -103,7 +102,7 @@ private const val LIBRARY_MODE_KEY = "group_by"
 fun LibraryScreen(vm: AppViewModel, nav: NavController) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences(LIBRARY_PREFS, Context.MODE_PRIVATE) }
-    val modes = listOf("All", "Artists", "Albums", "Genres", "Playlists", "Recent")
+    val modes = remember { listOf("All", "Artists", "Albums", "Genres", "Playlists", "Recent") }
     var mode by remember {
         val saved = prefs.getString(LIBRARY_MODE_KEY, "Artists") ?: "Artists"
         mutableStateOf(if (saved in modes) saved else "Artists")
@@ -118,21 +117,31 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
     val selected by vm.selectedLibrary.collectAsState(initial = emptySet())
     val favoriteIds by vm.favoriteIds.collectAsState(initial = emptySet())
     val sortOrder by vm.librarySortOrder.collectAsState()
+    val currentTrack by PlayerController.currentTrack.collectAsState()
+    val isPlaying by PlayerController.isPlaying.collectAsState()
+    val bottomPadding = LocalBottomOverlayPadding.current
 
     var editing by remember { mutableStateOf<DownloadedTrackEntity?>(null) }
     var selectionMode by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var showBatchPlaylistPicker by remember { mutableStateOf(false) }
+    var searchOpen by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
     var playlistTarget by remember { mutableStateOf<DownloadedTrackEntity?>(null) }
     var openGroup by remember { mutableStateOf<AppViewModel.LibraryGroup?>(null) }
     var selectionExpandedGroups by remember { mutableStateOf(setOf<String>()) }
-    var sortMenuOpen by remember { mutableStateOf(false) }
+    var showSortSheet by remember { mutableStateOf(false) }
+    var showQualitySheet by remember { mutableStateOf(false) }
+    var optionsTrack by remember { mutableStateOf<DownloadedTrackEntity?>(null) }
+    var optionsPlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
+    val searchFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(searchOpen) {
+        if (searchOpen) runCatching { searchFocusRequester.requestFocus() }
+    }
 
     DisposableEffect(Unit) {
-        onDispose {
-            vm.clearLibrarySelection()
-        }
+        onDispose { vm.clearLibrarySelection() }
     }
 
     fun enterSelectionWith(id: String, groupName: String? = null) {
@@ -149,15 +158,10 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
     fun selectMode(value: String) {
         mode = value
         prefs.edit().putString(LIBRARY_MODE_KEY, value).apply()
-        if (value == "Playlists" && selectionMode) {
-            exitSelection()
-        }
+        if (value == "Playlists" && selectionMode) exitSelection()
     }
 
-    val sortedTracks = remember(tracks, sortOrder) {
-        LibrarySortPolicy.sort(tracks, sortOrder)
-    }
-
+    val sortedTracks = remember(tracks, sortOrder) { LibrarySortPolicy.sort(tracks, sortOrder) }
     val sourceTracks = when (mode) {
         "Recent" -> recentTracks
         "Artists" -> artistGroups.flatMap { it.tracks }
@@ -166,305 +170,482 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
         else -> sortedTracks
     }
     val query = searchText.trim()
-    val visibleTracks = if (query.isBlank()) sourceTracks else sortedTracks.filter { track ->
-        listOf(track.title, track.artist, track.album, track.genre)
-            .any { it.contains(query, ignoreCase = true) }
+    val visibleTracks = remember(sourceTracks, sortedTracks, query) {
+        if (query.isBlank()) sourceTracks
+        else sortedTracks.filter { track ->
+            listOf(track.title, track.artist, track.album, track.genre)
+                .any { it.contains(query, ignoreCase = true) }
+        }
     }
     val totalBytes = remember(tracks) { tracks.sumOf { fileSize(it) } }
     val totalPlays = remember(tracks) { tracks.sumOf { it.playCount } }
-    val summary = buildString {
-        append("${tracks.size} song${if (tracks.size == 1) "" else "s"}")
-        append(" · $totalPlays play${if (totalPlays == 1) "" else "s"}")
-        append(" · ${artistGroups.size} artist${if (artistGroups.size == 1) "" else "s"}")
-        if (totalBytes > 0) append(" · ${formatBytes(totalBytes)}")
+    val summary = remember(tracks.size, totalPlays, totalBytes) {
+        buildString {
+            append("${tracks.size} song${if (tracks.size == 1) "" else "s"}")
+            if (totalPlays > 0) append(" · $totalPlays plays")
+            if (totalBytes > 0) append(" · ${formatBytes(totalBytes)}")
+        }
     }
-    val groupedSelectionModes = setOf("Artists", "Albums", "Genres")
-    val visibleIds = visibleTracks.map { it.id }.toSet()
-    val selectionGroups = when (mode) {
-        "Artists" -> artistGroups
-        "Albums" -> albumGroups
-        "Genres" -> genreGroups
-        else -> emptyList()
-    }.map { group ->
-        group.copy(tracks = group.tracks.filter { it.id in visibleIds })
-    }.filter { it.tracks.isNotEmpty() }
+    val groupedSelectionModes = remember { setOf("Artists", "Albums", "Genres") }
+    val visibleIds = remember(visibleTracks) { visibleTracks.mapTo(mutableSetOf()) { it.id } }
+    val selectionGroups = remember(mode, artistGroups, albumGroups, genreGroups, visibleIds) {
+        when (mode) {
+            "Artists" -> artistGroups
+            "Albums" -> albumGroups
+            "Genres" -> genreGroups
+            else -> emptyList()
+        }.map { group -> group.copy(tracks = group.tracks.filter { it.id in visibleIds }) }
+            .filter { it.tracks.isNotEmpty() }
+    }
 
-    Scaffold(
-        containerColor = OpenfyColors.Background,
-        topBar = {
+    OpenfyAmbientBackground(accent = OpenfyColors.PrimaryAccent, accentAlpha = 0.16f) {
+        Column(Modifier.fillMaxSize()) {
             if (selectionMode) {
-                TopAppBar(
-                    title = {
-                        Text(
-                            "${selected.size} selected",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                OpenfyScreenHeader(
+                    title = "${selected.size} selected",
+                    leading = {
+                        OpenfyCircleIconButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = "Exit selection",
+                            onClick = ::exitSelection
                         )
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = { exitSelection() }) {
-                            Icon(Icons.Default.Close, "Exit selection")
-                        }
                     },
                     actions = {
                         SleepTimerStatus()
-                        QualityMenu(vm)
+                        OpenfyCircleIconButton(
+                            icon = Icons.Rounded.Tune,
+                            contentDescription = "Download quality",
+                            onClick = { showQualitySheet = true }
+                        )
                         DownloadStatusControl(vm)
-                        AudioOutputPickerButton()
                         OfflineOnlyToggle(vm)
                     }
                 )
             } else {
-                TopAppBar(
-                    title = { Text("Your Library", fontWeight = FontWeight.Bold) },
+                OpenfyScreenHeader(
+                    title = "Library",
+                    subtitle = summary,
                     actions = {
                         SleepTimerStatus()
                         DownloadStatusControl(vm)
-                        AudioOutputPickerButton()
+                        OpenfyCircleIconButton(
+                            icon = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
+                            contentDescription = if (searchOpen) "Close search" else "Search library",
+                            onClick = {
+                                if (searchOpen) {
+                                    searchText = ""
+                                    searchOpen = false
+                                } else {
+                                    searchOpen = true
+                                }
+                            },
+                            containerColor = if (searchOpen) OpenfyColors.PrimaryAccent.copy(alpha = 0.18f) else OpenfyColors.SubtleGlass,
+                            contentColor = if (searchOpen) OpenfyColors.BrightHighlight else Color.White
+                        )
                         OfflineOnlyToggle(vm)
                         TopBarMenu(vm)
                     }
                 )
             }
-        }
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            OutlinedTextField(
-                value = searchText,
-                onValueChange = { searchText = it },
-                placeholder = { Text("Search downloaded songs") },
-                leadingIcon = { Icon(Icons.Default.Search, null) },
-                trailingIcon = {
-                    if (searchText.isNotEmpty()) {
-                        IconButton(onClick = { searchText = "" }) {
-                            Icon(Icons.Default.Close, contentDescription = "Clear library search")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(26.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = OpenfyColors.CardSurface,
-                    unfocusedContainerColor = OpenfyColors.CardSurface,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                    unfocusedBorderColor = OpenfyColors.HairlineDivider
-                ),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
-            )
-            Text(
-                summary,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
-            )
 
-            if (selectionMode || mode != "Playlists" || query.isNotBlank()) {
-                if (selectionMode) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (sourceTracks.isNotEmpty() && (mode != "Playlists" || query.isNotBlank())) {
-                            OutlinedButton(onClick = { vm.selectAllLibrary(visibleTracks.map { it.id }) }) {
-                                Icon(Icons.Default.SelectAll, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Select all")
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = { showBatchPlaylistPicker = true },
-                            enabled = selected.isNotEmpty()
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Add to playlist")
-                        }
-                        OutlinedButton(
-                            onClick = { confirmDelete = true },
-                            enabled = selected.isNotEmpty()
-                        ) {
-                            Icon(Icons.Default.Delete, null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Delete", color = MaterialTheme.colorScheme.error)
-                        }
-                        TextButton(onClick = vm::clearLibrarySelection) { Text("Clear") }
-                    }
-                } else if (mode != "Playlists" || query.isNotBlank()) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Button(onClick = { vm.playLibrary(visibleTracks) }, enabled = visibleTracks.isNotEmpty()) {
-                            Icon(Icons.Default.PlayArrow, null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Play all")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                vm.playLibrary(visibleTracks.shuffled())
-                                PlayerController.setShuffle(true)
-                            },
-                            enabled = visibleTracks.isNotEmpty()
-                        ) {
-                            Icon(Icons.Default.Shuffle, null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Shuffle")
-                        }
-                        if (mode == "All" || query.isNotBlank()) {
-                            Box {
-                                FilterChip(
-                                    selected = sortOrder != LibrarySortOrder.RECENTLY_ADDED,
-                                    onClick = { sortMenuOpen = true },
-                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.Sort, null, modifier = Modifier.size(18.dp)) },
-                                    label = { Text(sortOrder.label) }
-                                )
-                                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
-                                    LibrarySortOrder.values().forEach { option ->
-                                        DropdownMenuItem(
-                                            leadingIcon = {
-                                                if (option == sortOrder) {
-                                                    Icon(
-                                                        Icons.Default.Check,
-                                                        contentDescription = "Selected",
-                                                        tint = MaterialTheme.colorScheme.primary
-                                                    )
-                                                }
-                                            },
-                                            text = { Text(option.label) },
-                                            onClick = {
-                                                sortMenuOpen = false
-                                                vm.setLibrarySortOrder(option)
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            ScrollableTabRow(
-                selectedTabIndex = modes.indexOf(mode).coerceAtLeast(0),
-                containerColor = OpenfyColors.Background,
-                edgePadding = 12.dp
+            AnimatedVisibility(
+                visible = searchOpen || searchText.isNotEmpty(),
+                enter = fadeIn(tween(160)) + expandVertically(tween(180)),
+                exit = fadeOut(tween(120)) + shrinkVertically(tween(150))
             ) {
-                modes.forEach { title ->
-                    Tab(
+                OpenfyPillSearchBar(
+                    value = searchText,
+                    onValueChange = { searchText = it },
+                    placeholder = "Find in your library",
+                    onClear = { searchText = "" },
+                    fieldModifier = Modifier.focusRequester(searchFocusRequester),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+            }
+
+            // Modern Spotify-style pill category filters (replaces underlined ScrollableTabRow)
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 6.dp, bottom = 8.dp)
+            ) {
+                items(modes, key = { it }) { title ->
+                    OpenfyPillChip(
+                        label = title,
                         selected = mode == title,
-                        onClick = { selectMode(title) },
-                        text = { Text(title, maxLines = 1, softWrap = false) }
+                        onClick = { selectMode(title) }
                     )
                 }
             }
 
-            when {
-                selectionMode && mode == "Playlists" -> PlaylistList(
-                    playlists = playlists,
-                    nav = nav,
-                    vm = vm,
-                    selectionMode = true,
-                    selectedIds = selected,
-                    onLongPress = { selectionMode = true }
-                )
-                selectionMode -> if (mode in groupedSelectionModes && selectionGroups.isNotEmpty()) {
-                    SelectionGroupList(
-                        groups = selectionGroups,
-                        selected = selected,
-                        vm = vm,
-                        genreArtwork = mode == "Genres",
-                        artistArtwork = mode == "Artists",
-                        expandedGroups = selectionExpandedGroups,
-                        onToggleExpanded = { name ->
-                            selectionExpandedGroups = if (name in selectionExpandedGroups) selectionExpandedGroups - name else selectionExpandedGroups + name
+            if (selectionMode) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(vertical = 6.dp)
+                ) {
+                    if (sourceTracks.isNotEmpty() && (mode != "Playlists" || query.isNotBlank())) {
+                        item(key = "sel-all") {
+                            OpenfyPillChip(
+                                label = "Select all",
+                                leadingIcon = Icons.Rounded.SelectAll,
+                                selected = false,
+                                onClick = { vm.selectAllLibrary(visibleTracks.map { it.id }) }
+                            )
                         }
+                    }
+                    item(key = "sel-pl") {
+                        OpenfyPillChip(
+                            label = "Add to playlist",
+                            leadingIcon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                            selected = selected.isNotEmpty(),
+                            onClick = { if (selected.isNotEmpty()) showBatchPlaylistPicker = true }
+                        )
+                    }
+                    item(key = "sel-del") {
+                        OpenfyTonalPillButton(
+                            text = "Delete",
+                            icon = Icons.Rounded.Delete,
+                            enabled = selected.isNotEmpty(),
+                            containerColor = OpenfyColors.ErrorRed.copy(alpha = 0.16f),
+                            contentColor = OpenfyColors.ErrorRed,
+                            onClick = { confirmDelete = true },
+                            modifier = Modifier.height(34.dp)
+                        )
+                    }
+                    item(key = "sel-clear") {
+                        OpenfyPillChip(
+                            label = "Clear",
+                            selected = false,
+                            onClick = vm::clearLibrarySelection
+                        )
+                    }
+                }
+            } else if ((mode != "Playlists" || query.isNotBlank()) && (tracks.isNotEmpty() || query.isNotBlank())) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (mode == "All" || query.isNotBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { showSortSheet = true }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Sort,
+                                contentDescription = "Sort",
+                                tint = if (sortOrder != LibrarySortOrder.RECENTLY_ADDED) OpenfyColors.BrightHighlight else OpenfyColors.TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = sortOrder.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (sortOrder != LibrarySortOrder.RECENTLY_ADDED) OpenfyColors.BrightHighlight else OpenfyColors.TextSecondary
+                            )
+                        }
+                    } else {
+                        val label = when (mode) {
+                            "Artists" -> "${artistGroups.size} artist${if (artistGroups.size == 1) "" else "s"}"
+                            "Albums" -> "${albumGroups.size} album${if (albumGroups.size == 1) "" else "s"}"
+                            "Genres" -> "${genreGroups.size} genre${if (genreGroups.size == 1) "" else "s"}"
+                            else -> "${visibleTracks.size} song${if (visibleTracks.size == 1) "" else "s"}"
+                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = OpenfyColors.TextSecondary,
+                            modifier = Modifier.padding(start = 2.dp)
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    OpenfyCircleIconButton(
+                        icon = Icons.Rounded.Shuffle,
+                        contentDescription = "Shuffle all",
+                        onClick = {
+                            vm.playLibrary(visibleTracks.shuffled())
+                            PlayerController.setShuffle(true)
+                        },
+                        enabled = visibleTracks.isNotEmpty(),
+                        size = 40.dp,
+                        iconSize = 20.dp
                     )
-                } else {
-                    TrackList(
-                        tracks = visibleTracks,
-                        vm = vm,
-                        emptyText = "No songs to select.",
-                        onEdit = {},
-                        selectionMode = true,
-                        selected = selected,
-                        onToggleSelected = vm::toggleLibrarySelected,
-                        onLongPress = { id -> enterSelectionWith(id) },
-                        onAddToPlaylist = { playlistTarget = it },
-                        favoriteIds = favoriteIds
+                    Spacer(Modifier.width(10.dp))
+                    OpenfyPlayFab(
+                        onClick = { vm.playLibrary(visibleTracks) },
+                        enabled = visibleTracks.isNotEmpty(),
+                        size = 44.dp,
+                        elevation = 10.dp,
+                        contentDescription = "Play all"
                     )
                 }
-                query.isNotBlank() -> TrackList(
-                    tracks = visibleTracks,
-                    vm = vm,
-                    emptyText = "No downloaded songs match \"$query\".",
-                    onEdit = { editing = it },
-                    onLongPress = { id -> enterSelectionWith(id) },
-                    onAddToPlaylist = { playlistTarget = it },
-                    favoriteIds = favoriteIds
-                )
-                else -> when (mode) {
-                    "All" -> TrackList(
-                        tracks = sortedTracks,
+            }
+
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                when {
+                    selectionMode && mode == "Playlists" -> PlaylistList(
+                        playlists = playlists,
+                        nav = nav,
                         vm = vm,
-                        emptyText = "No downloads yet.",
-                        onEdit = { editing = it },
+                        selectionMode = true,
+                        selectedIds = selected,
+                        bottomPadding = bottomPadding,
+                        onLongPress = { selectionMode = true },
+                        onOpenOptions = { optionsPlaylist = it }
+                    )
+                    selectionMode -> if (mode in groupedSelectionModes && selectionGroups.isNotEmpty()) {
+                        SelectionGroupList(
+                            groups = selectionGroups,
+                            selected = selected,
+                            vm = vm,
+                            genreArtwork = mode == "Genres",
+                            artistArtwork = mode == "Artists",
+                            expandedGroups = selectionExpandedGroups,
+                            bottomPadding = bottomPadding,
+                            onToggleExpanded = { name ->
+                                selectionExpandedGroups = if (name in selectionExpandedGroups) selectionExpandedGroups - name else selectionExpandedGroups + name
+                            }
+                        )
+                    } else {
+                        TrackList(
+                            tracks = visibleTracks,
+                            currentTrackId = currentTrack?.id,
+                            isPlaying = isPlaying,
+                            emptyText = "No songs to select.",
+                            selectionMode = true,
+                            selected = selected,
+                            bottomPadding = bottomPadding,
+                            onPlay = { _, _ -> },
+                            onToggleSelected = vm::toggleLibrarySelected,
+                            onLongPress = { id -> enterSelectionWith(id) },
+                            onOpenOptions = { optionsTrack = it },
+                            favoriteIds = favoriteIds
+                        )
+                    }
+                    query.isNotBlank() -> TrackList(
+                        tracks = visibleTracks,
+                        currentTrackId = currentTrack?.id,
+                        isPlaying = isPlaying,
+                        emptyText = "No downloaded songs match \"$query\".",
+                        bottomPadding = bottomPadding,
+                        onPlay = { list, idx -> vm.playLibrary(list, idx) },
                         onLongPress = { id -> enterSelectionWith(id) },
-                        onAddToPlaylist = { playlistTarget = it },
+                        onOpenOptions = { optionsTrack = it },
                         favoriteIds = favoriteIds
                     )
-                    "Artists" -> LibraryCollectionGrid(
-                        groups = artistGroups,
-                        vm = vm,
-                        favoriteIds = favoriteIds,
-                        artistArtwork = true,
-                        emptyText = "No artists yet.",
-                        onOpen = { nav.navigate("artist/${Uri.encode(it.name)}") },
-                        onLongPress = { ids -> selectionMode = true; vm.addLibrarySelection(ids) },
-                        onPlay = { vm.playLibrary(it.tracks) },
-                        onToggleFavorite = { vm.toggleFavoriteTracks(it.tracks.map { track -> track.toTrack() }) }
-                    )
-                    "Albums" -> LibraryCollectionGrid(
-                        groups = albumGroups,
-                        vm = vm,
-                        favoriteIds = favoriteIds,
-                        emptyText = "No albums yet. Edit a track to set its album.",
-                        onOpen = { openGroup = it },
-                        onLongPress = { ids -> selectionMode = true; vm.addLibrarySelection(ids) },
-                        onPlay = { vm.playLibrary(it.tracks) },
-                        onToggleFavorite = { vm.toggleFavoriteTracks(it.tracks.map { track -> track.toTrack() }) }
-                    )
-                    "Genres" -> LibraryCollectionGrid(
-                        groups = genreGroups,
-                        vm = vm,
-                        favoriteIds = favoriteIds,
-                        genreArtwork = true,
-                        emptyText = "No genres yet.",
-                        onOpen = { openGroup = it },
-                        onLongPress = { ids -> selectionMode = true; vm.addLibrarySelection(ids) },
-                        onPlay = { vm.playLibrary(it.tracks) },
-                        onToggleFavorite = { vm.toggleFavoriteTracks(it.tracks.map { track -> track.toTrack() }) }
-                    )
-                    "Playlists" -> PlaylistList(playlists, nav, vm, onLongPress = { selectionMode = true })
-                    "Recent" -> TrackList(
-                        tracks = recentTracks,
-                        vm = vm,
-                        emptyText = "Nothing played yet.",
-                        onEdit = { editing = it },
-                        onLongPress = { id -> enterSelectionWith(id) },
-                        onAddToPlaylist = { playlistTarget = it },
-                        favoriteIds = favoriteIds
-                    )
+                    else -> when (mode) {
+                        "All" -> TrackList(
+                            tracks = sortedTracks,
+                            currentTrackId = currentTrack?.id,
+                            isPlaying = isPlaying,
+                            emptyText = "No downloads yet. Search online to save music for offline playback.",
+                            emptyActionLabel = "Explore music",
+                            onEmptyAction = { nav.navigate("search") { launchSingleTop = true } },
+                            bottomPadding = bottomPadding,
+                            onPlay = { list, idx -> vm.playLibrary(list, idx) },
+                            onLongPress = { id -> enterSelectionWith(id) },
+                            onOpenOptions = { optionsTrack = it },
+                            favoriteIds = favoriteIds
+                        )
+                        "Artists" -> LibraryCollectionGrid(
+                            groups = artistGroups,
+                            vm = vm,
+                            favoriteIds = favoriteIds,
+                            artistArtwork = true,
+                            emptyText = "No artists in your library yet.",
+                            emptyActionLabel = "Explore music",
+                            onEmptyAction = { nav.navigate("search") { launchSingleTop = true } },
+                            bottomPadding = bottomPadding,
+                            onOpen = { nav.navigate("artist/${Uri.encode(it.name)}") },
+                            onLongPress = { ids -> selectionMode = true; vm.addLibrarySelection(ids) },
+                            onPlay = { vm.playLibrary(it.tracks) }
+                        )
+                        "Albums" -> LibraryCollectionGrid(
+                            groups = albumGroups,
+                            vm = vm,
+                            favoriteIds = favoriteIds,
+                            emptyText = "No albums yet. Edit a track to assign its album.",
+                            bottomPadding = bottomPadding,
+                            onOpen = { openGroup = it },
+                            onLongPress = { ids -> selectionMode = true; vm.addLibrarySelection(ids) },
+                            onPlay = { vm.playLibrary(it.tracks) }
+                        )
+                        "Genres" -> LibraryCollectionGrid(
+                            groups = genreGroups,
+                            vm = vm,
+                            favoriteIds = favoriteIds,
+                            genreArtwork = true,
+                            emptyText = "No genres yet.",
+                            bottomPadding = bottomPadding,
+                            onOpen = { openGroup = it },
+                            onLongPress = { ids -> selectionMode = true; vm.addLibrarySelection(ids) },
+                            onPlay = { vm.playLibrary(it.tracks) }
+                        )
+                        "Playlists" -> PlaylistList(
+                            playlists = playlists,
+                            nav = nav,
+                            vm = vm,
+                            bottomPadding = bottomPadding,
+                            onLongPress = { selectionMode = true },
+                            onOpenOptions = { optionsPlaylist = it }
+                        )
+                        "Recent" -> TrackList(
+                            tracks = recentTracks,
+                            currentTrackId = currentTrack?.id,
+                            isPlaying = isPlaying,
+                            emptyText = "Nothing played yet.",
+                            bottomPadding = bottomPadding,
+                            onPlay = { list, idx -> vm.playLibrary(list, idx) },
+                            onLongPress = { id -> enterSelectionWith(id) },
+                            onOpenOptions = { optionsTrack = it },
+                            favoriteIds = favoriteIds
+                        )
+                    }
                 }
             }
         }
     }
 
+    if (showSortSheet) {
+        OpenfyModalSheet(onDismissRequest = { showSortSheet = false }) {
+            Column(Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Sort by",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = OpenfyColors.TextPrimary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                )
+                LibrarySortOrder.values().forEach { option ->
+                    val isSelected = option == sortOrder
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showSortSheet = false
+                                vm.setLibrarySortOrder(option)
+                            }
+                            .padding(horizontal = 20.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = option.label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) OpenfyColors.BrightHighlight else OpenfyColors.TextPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isSelected) {
+                            Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = OpenfyColors.BrightHighlight)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+        }
+    }
+
+    if (showQualitySheet) {
+        val quality by vm.downloadQuality.collectAsState()
+        OpenfyModalSheet(onDismissRequest = { showQualitySheet = false }) {
+            Column(Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Download quality",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = OpenfyColors.TextPrimary,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp)
+                )
+                Text(
+                    text = "Applies to new downloads",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OpenfyColors.TextSecondary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                )
+                Spacer(Modifier.height(6.dp))
+                DownloadQuality.values().forEach { option ->
+                    val isSelected = option == quality
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showQualitySheet = false
+                                vm.setDownloadQuality(option)
+                            }
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = option.menuLabel,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) OpenfyColors.BrightHighlight else OpenfyColors.TextPrimary
+                            )
+                            Text(
+                                text = option.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OpenfyColors.TextSecondary
+                            )
+                        }
+                        if (isSelected) {
+                            Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = OpenfyColors.BrightHighlight)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+        }
+    }
+
+    optionsTrack?.let { track ->
+        val isFav = track.id in favoriteIds
+        TrackOptionsSheet(
+            title = track.title,
+            subtitle = track.artist,
+            artworkUrl = track.thumbnailUrl,
+            actions = listOf(
+                SheetAction("Play now", Icons.Rounded.PlayArrow) { vm.playLibrary(listOf(track)) },
+                SheetAction(
+                    if (isFav) "Remove from liked" else "Add to liked",
+                    if (isFav) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                    tint = if (isFav) OpenfyColors.BrightHighlight else null
+                ) { vm.toggleFavorite(track.id) },
+                SheetAction("Play next", Icons.AutoMirrored.Rounded.QueueMusic) { vm.playNextInQueue(track.toTrack()) },
+                SheetAction("Add to queue", Icons.AutoMirrored.Rounded.PlaylistPlay) { vm.enqueueTrack(track.toTrack()) },
+                SheetAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd) { playlistTarget = track },
+                SheetAction("Edit album & genre", Icons.Rounded.Edit) { editing = track },
+                SheetAction("Select multiple", Icons.Rounded.SelectAll) { enterSelectionWith(track.id) },
+                SheetAction("Delete from device", Icons.Rounded.Delete, destructive = true) { vm.delete(track) }
+            ),
+            onDismiss = { optionsTrack = null }
+        )
+    }
+
+    optionsPlaylist?.let { playlist ->
+        TrackOptionsSheet(
+            title = playlist.name,
+            subtitle = "${playlist.trackCount} song${if (playlist.trackCount == 1) "" else "s"}",
+            artworkUrl = playlist.artwork,
+            actions = listOf(
+                SheetAction("Play", Icons.Rounded.PlayArrow) { vm.playPlaylist(playlist.id) },
+                SheetAction("Shuffle", Icons.Rounded.Shuffle) { vm.playPlaylist(playlist.id, shuffle = true) },
+                SheetAction("Open playlist", Icons.Rounded.LibraryMusic) { nav.navigate("favourites/${playlist.id}") },
+                SheetAction("Delete playlist", Icons.Rounded.Delete, destructive = true) { vm.deletePlaylist(playlist.id) }
+            ),
+            onDismiss = { optionsPlaylist = null }
+        )
+    }
+
     openGroup?.let { group ->
-        LibraryCollectionDialog(
+        LibraryCollectionSheet(
             group = group,
+            isGenre = mode == "Genres",
             favoriteIds = favoriteIds,
+            currentTrackId = currentTrack?.id,
             onDismiss = { openGroup = null },
             onPlayAll = { vm.playLibrary(group.tracks); openGroup = null },
             onPlayTrack = { index -> vm.playLibrary(group.tracks, index) },
@@ -473,9 +654,8 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
         )
     }
 
-    val editingTrack = editing
-    if (editingTrack != null) {
-        TrackDetailsDialog(
+    editing?.let { editingTrack ->
+        TrackDetailsSheet(
             track = editingTrack,
             onDismiss = { editing = null },
             onSave = { album, genre ->
@@ -486,44 +666,83 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
     }
 
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            containerColor = OpenfyColors.ElevatedSurface,
-            shape = RoundedCornerShape(16.dp),
-            title = { Text("Delete ${selected.size} song${if (selected.size == 1) "" else "s"}?") },
-            text = { Text("The downloaded files and library entries will be removed from this device.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    vm.deleteSelectedLibrary()
-                    confirmDelete = false
-                    exitSelection()
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
-        )
+        OpenfyModalSheet(onDismissRequest = { confirmDelete = false }) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Delete ${selected.size} song${if (selected.size == 1) "" else "s"}?",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = OpenfyColors.TextPrimary
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "The downloaded audio files and library entries will be permanently removed from this device.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = OpenfyColors.TextSecondary
+                )
+                Spacer(Modifier.height(20.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OpenfyTonalPillButton(
+                        text = "Cancel",
+                        onClick = { confirmDelete = false },
+                        modifier = Modifier.weight(1f)
+                    )
+                    OpenfyPrimaryPillButton(
+                        text = "Delete",
+                        containerColor = OpenfyColors.ErrorRed,
+                        contentColor = Color.White,
+                        onClick = {
+                            vm.deleteSelectedLibrary()
+                            confirmDelete = false
+                            exitSelection()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+            }
+        }
     }
 
     if (showBatchPlaylistPicker) {
-        AddSelectedToPlaylistDialog(
+        AddSelectedToPlaylistSheet(
             vm = vm,
             selectedCount = selected.size,
             onDismiss = { showBatchPlaylistPicker = false },
-            onAdded = { exitSelection() }
+            onAdded = ::exitSelection
         )
     }
 
-    val pt = playlistTarget
-    if (pt != null) {
-        AddToPlaylistDialog(
-            vm = vm,
-            track = pt.toTrack(),
-            onDismiss = { playlistTarget = null }
-        )
+    playlistTarget?.let { pt ->
+        AddToPlaylistDialog(vm = vm, track = pt.toTrack(), onDismiss = { playlistTarget = null })
     }
 }
 
 @Composable
-private fun AddSelectedToPlaylistDialog(
+private fun SelectionCheckDot(checked: Boolean) {
+    Box(
+        modifier = Modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .background(if (checked) OpenfyColors.BrightHighlight else Color.Transparent)
+            .border(
+                width = 1.6.dp,
+                color = if (checked) OpenfyColors.BrightHighlight else OpenfyColors.TextTertiary,
+                shape = CircleShape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (checked) {
+            Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = Color.Black, modifier = Modifier.size(14.dp))
+        }
+    }
+}
+
+@Composable
+private fun AddSelectedToPlaylistSheet(
     vm: AppViewModel,
     selectedCount: Int,
     onDismiss: () -> Unit,
@@ -531,108 +750,81 @@ private fun AddSelectedToPlaylistDialog(
 ) {
     val playlists by vm.playlists.collectAsState(initial = emptyList())
     var name by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = OpenfyColors.ElevatedSurface,
-        shape = RoundedCornerShape(16.dp),
-        title = { Text("Add $selectedCount song${if (selectedCount == 1) "" else "s"} to playlist") },
-        text = {
-            Column {
-                OutlinedTextField(
+    OpenfyModalSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Add $selectedCount song${if (selectedCount == 1) "" else "s"} to playlist",
+                style = MaterialTheme.typography.headlineSmall,
+                color = OpenfyColors.TextPrimary
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OpenfyTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("New playlist") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    placeholder = "New playlist name",
+                    modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = {
-                    vm.createPlaylist(name) { id ->
-                        vm.addSelectedLibraryToPlaylist(id)
-                        onAdded()
-                        onDismiss()
+                OpenfyCircleIconButton(
+                    icon = Icons.Rounded.Add,
+                    contentDescription = "Create and add",
+                    enabled = name.trim().isNotBlank(),
+                    size = 46.dp,
+                    iconSize = 22.dp,
+                    containerColor = OpenfyColors.BrightHighlight,
+                    contentColor = Color.Black,
+                    onClick = {
+                        vm.createPlaylist(name) { id ->
+                            vm.addSelectedLibraryToPlaylist(id)
+                            onAdded()
+                            onDismiss()
+                        }
                     }
-                }) { Text("Create and add") }
-                HorizontalDivider(color = OpenfyColors.HairlineDivider)
-                if (playlists.isEmpty()) {
-                    Text(
-                        "No playlists yet",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-                } else {
-                    LazyColumn(Modifier.heightIn(max = 280.dp)) {
-                        items(playlists, key = { it.id }) { playlist ->
-                            TextButton(
-                                onClick = {
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            HorizontalDivider(color = OpenfyColors.HairlineDivider)
+            if (playlists.isEmpty()) {
+                Text(
+                    text = "No playlists yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = OpenfyColors.TextSecondary,
+                    modifier = Modifier.padding(vertical = 18.dp)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 280.dp),
+                    contentPadding = PaddingValues(vertical = 8.dp)
+                ) {
+                    items(playlists, key = { it.id }) { playlist ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
                                     vm.addSelectedLibraryToPlaylist(playlist.id)
                                     onAdded()
                                     onDismiss()
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(playlist.name, modifier = Modifier.fillMaxWidth())
+                                }
+                                .padding(vertical = 10.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TrackArtwork(url = playlist.artwork, size = 44.dp, corner = 8.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(playlist.name, style = MaterialTheme.typography.titleSmall, color = OpenfyColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${playlist.trackCount} songs", style = MaterialTheme.typography.bodySmall, color = OpenfyColors.TextSecondary)
                             }
                         }
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
-    )
-}
-
-@Composable
-private fun QualityMenu(vm: AppViewModel) {
-    var expanded by remember { mutableStateOf(false) }
-    val quality by vm.downloadQuality.collectAsState()
-    Box {
-        IconButton(onClick = { expanded = true }) {
-            Icon(Icons.Default.MoreVert, "Download quality")
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(
-                enabled = false,
-                text = { Text("Download quality · ${quality.label}") },
-                onClick = {}
-            )
-            DownloadQuality.values().forEach { option ->
-                DropdownMenuItem(
-                    leadingIcon = {
-                        if (option == quality) {
-                            Icon(
-                                Icons.Default.Check,
-                                "Selected",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    },
-                    text = {
-                        Column {
-                            Text(option.menuLabel)
-                            Text(
-                                option.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    },
-                    onClick = {
-                        expanded = false
-                        vm.setDownloadQuality(option)
-                    }
-                )
-            }
-            DropdownMenuItem(
-                enabled = false,
-                text = {
-                    Text(
-                        "Applies to new downloads",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                },
-                onClick = {}
-            )
+            Spacer(Modifier.height(10.dp))
         }
     }
 }
@@ -650,35 +842,43 @@ private fun formatBytes(bytes: Long): String = when {
 @Composable
 private fun TrackList(
     tracks: List<DownloadedTrackEntity>,
-    vm: AppViewModel,
+    currentTrackId: String?,
+    isPlaying: Boolean,
     emptyText: String,
-    onEdit: (DownloadedTrackEntity) -> Unit,
+    bottomPadding: androidx.compose.ui.unit.Dp,
+    onPlay: (List<DownloadedTrackEntity>, Int) -> Unit,
+    emptyActionLabel: String? = null,
+    onEmptyAction: (() -> Unit)? = null,
     selectionMode: Boolean = false,
     selected: Set<String> = emptySet(),
     onToggleSelected: (String) -> Unit = {},
     onLongPress: (String) -> Unit = {},
-    onAddToPlaylist: (DownloadedTrackEntity) -> Unit = {},
+    onOpenOptions: (DownloadedTrackEntity) -> Unit = {},
     favoriteIds: Set<String> = emptySet()
 ) {
     if (tracks.isEmpty()) {
-        Text(emptyText, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OpenfyEmptyState(
+            icon = Icons.Rounded.LibraryMusic,
+            title = "Nothing here yet",
+            subtitle = emptyText,
+            actionLabel = emptyActionLabel,
+            onAction = onEmptyAction,
+            modifier = Modifier.padding(bottom = bottomPadding)
+        )
         return
     }
     LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 16.dp)
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 4.dp, bottom = bottomPadding)
     ) {
         itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
             LibraryTrackRow(
                 track = track,
+                isCurrent = currentTrackId == track.id,
+                isPlaying = isPlaying,
                 isFavorite = track.id in favoriteIds,
-                onPlay = { vm.playLibrary(tracks, index) },
-                onPlayNext = { vm.playNextInQueue(track.toTrack()) },
-                onAddToQueue = { vm.enqueueTrack(track.toTrack()) },
-                onToggleFavorite = { vm.toggleFavorite(track.id) },
-                onEdit = { onEdit(track) },
-                onDelete = { vm.delete(track) },
-                onAddToPlaylist = { onAddToPlaylist(track) },
+                onPlay = { onPlay(tracks, index) },
+                onOpenOptions = { onOpenOptions(track) },
                 selectionMode = selectionMode,
                 checked = track.id in selected,
                 onToggleSelected = { onToggleSelected(track.id) },
@@ -694,78 +894,95 @@ private fun SelectionGroupList(
     groups: List<AppViewModel.LibraryGroup>,
     selected: Set<String>,
     vm: AppViewModel,
+    bottomPadding: androidx.compose.ui.unit.Dp,
     genreArtwork: Boolean = false,
     artistArtwork: Boolean = false,
     expandedGroups: Set<String> = emptySet(),
     onToggleExpanded: (String) -> Unit = {}
 ) {
     if (groups.isEmpty()) {
-        Text("No songs to select.", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OpenfyEmptyState(
+            icon = Icons.Rounded.SelectAll,
+            title = "No songs to select",
+            subtitle = "Switch tabs or clear your filter.",
+            modifier = Modifier.padding(bottom = bottomPadding)
+        )
         return
     }
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomPadding),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         items(groups, key = { it.name }) { group ->
             val expanded = group.name in expandedGroups
-            val ids = group.tracks.map { it.id }
+            val ids = remember(group.tracks) { group.tracks.map { it.id } }
             val selectedCount = ids.count { it in selected }
             val allSelected = selectedCount == ids.size && ids.isNotEmpty()
+            val groupBytes = remember(group.tracks) { group.tracks.sumOf { fileSize(it) } }
             fun toggleGroup() {
                 if (allSelected) vm.removeLibrarySelection(ids) else vm.addLibrarySelection(ids)
             }
-            Card(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                colors = CardDefaults.cardColors(containerColor = OpenfyColors.CardSurface),
-                border = BorderStroke(1.dp, OpenfyColors.HairlineDivider)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (allSelected) OpenfyColors.PrimaryAccent.copy(alpha = 0.12f) else OpenfyColors.CardSurface)
             ) {
-                Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = allSelected, onCheckedChange = { toggleGroup() })
-                    Spacer(Modifier.width(8.dp))
-                    if (genreArtwork) {
-                        GenreArtwork(name = group.name, size = 42.dp)
-                    } else if (artistArtwork) {
-                        ArtistAvatar(name = group.name, vm = vm, size = 42.dp)
-                    } else {
-                        TrackArtwork(url = group.artwork, size = 42.dp, corner = 6.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { toggleGroup() }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SelectionCheckDot(allSelected)
+                    Spacer(Modifier.width(12.dp))
+                    when {
+                        genreArtwork -> GenreArtwork(name = group.name, size = 44.dp, corner = 8.dp)
+                        artistArtwork -> ArtistAvatar(name = group.name, vm = vm, size = 44.dp)
+                        else -> TrackArtwork(url = group.artwork, size = 44.dp, corner = 8.dp)
                     }
-                    Spacer(Modifier.width(10.dp))
-                    Column(
-                        Modifier.weight(1f).clickable { toggleGroup() }
-                    ) {
-                        Text(group.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(group.name, style = MaterialTheme.typography.titleSmall, color = OpenfyColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            "$selectedCount of ${group.tracks.size} selected · ${formatBytes(group.tracks.sumOf { fileSize(it) })}",
+                            "$selectedCount of ${group.tracks.size} · ${formatBytes(groupBytes)}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = OpenfyColors.TextSecondary
                         )
                     }
-                    IconButton(onClick = { onToggleExpanded(group.name) }) {
+                    IconButton(onClick = { onToggleExpanded(group.name) }, modifier = Modifier.size(34.dp)) {
                         Icon(
-                            if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                            contentDescription = if (expanded) "Collapse" else "Show songs"
+                            if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = if (expanded) "Collapse" else "Show songs",
+                            tint = OpenfyColors.TextSecondary
                         )
                     }
                 }
                 if (expanded) {
                     group.tracks.forEach { track ->
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { vm.toggleLibrarySelected(track.id) }
+                                .padding(start = 24.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Checkbox(
-                                checked = track.id in selected,
-                                onCheckedChange = { vm.toggleLibrarySelected(track.id) }
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            val dur = formatTrackDuration(track.durationSeconds)
+                            SelectionCheckDot(track.id in selected)
+                            Spacer(Modifier.width(12.dp))
+                            val dur = if (track.durationSeconds > 0) formatTime(track.durationSeconds * 1000L) else ""
                             Text(
-                                if (dur.isEmpty()) track.title else "${track.title} • $dur",
+                                text = if (dur.isEmpty()) track.title else "${track.title} · $dur",
                                 style = MaterialTheme.typography.bodySmall,
+                                color = OpenfyColors.TextPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f).clickable { vm.toggleLibrarySelected(track.id) }
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
+                    Spacer(Modifier.height(6.dp))
                 }
             }
         }
@@ -778,99 +995,122 @@ private fun LibraryCollectionGrid(
     vm: AppViewModel,
     favoriteIds: Set<String>,
     emptyText: String,
+    bottomPadding: androidx.compose.ui.unit.Dp,
     onOpen: (AppViewModel.LibraryGroup) -> Unit,
     onLongPress: (List<String>) -> Unit,
     onPlay: (AppViewModel.LibraryGroup) -> Unit,
-    onToggleFavorite: (AppViewModel.LibraryGroup) -> Unit,
+    emptyActionLabel: String? = null,
+    onEmptyAction: (() -> Unit)? = null,
     artistArtwork: Boolean = false,
     genreArtwork: Boolean = false
 ) {
     if (groups.isEmpty()) {
-        Text(emptyText, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OpenfyEmptyState(
+            icon = Icons.Rounded.LibraryMusic,
+            title = "Nothing here yet",
+            subtitle = emptyText,
+            actionLabel = emptyActionLabel,
+            onAction = onEmptyAction,
+            modifier = Modifier.padding(bottom = bottomPadding)
+        )
         return
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val columns = if (maxWidth < 600.dp) GridCells.Fixed(2) else GridCells.Adaptive(minSize = 200.dp)
+        val columns = if (maxWidth < 600.dp) GridCells.Fixed(2) else GridCells.Adaptive(minSize = 180.dp)
         LazyVerticalGrid(
             columns = columns,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = bottomPadding),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             items(groups, key = { it.name }) { group ->
-                Card(
-                    Modifier
+                val allFavorite = remember(group.tracks, favoriteIds) {
+                    group.tracks.isNotEmpty() && group.tracks.all { it.id in favoriteIds }
+                }
+                val shape = if (artistArtwork) CircleShape else RoundedCornerShape(12.dp)
+                Column(
+                    modifier = Modifier
                         .fillMaxWidth()
                         .animateItemPlacement()
                         .combinedClickable(
                             onClick = { onOpen(group) },
                             onLongClick = { onLongPress(group.tracks.map { it.id }) }
                         ),
-                    colors = CardDefaults.cardColors(containerColor = OpenfyColors.CardSurface),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, OpenfyColors.HairlineDivider)
+                    horizontalAlignment = if (artistArtwork) Alignment.CenterHorizontally else Alignment.Start
                 ) {
-                    Column {
-                        BoxWithConstraints(
-                            Modifier.fillMaxWidth().aspectRatio(1f),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            val cellSize = maxWidth
-                            when {
-                                artistArtwork -> ArtistAvatar(
-                                    name = group.name,
-                                    vm = vm,
-                                    size = cellSize,
-                                    modifier = Modifier.padding(10.dp)
-                                )
-                                genreArtwork -> GenreArtwork(
-                                    name = group.name,
-                                    size = cellSize,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                else -> TrackArtwork(
-                                    url = group.artwork,
-                                    size = cellSize,
-                                    corner = 0.dp,
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentDescription = "Artwork for ${group.name}"
+                    BoxWithConstraints(
+                        modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val cellSize = maxWidth
+                        when {
+                            artistArtwork -> ArtistAvatar(
+                                name = group.name,
+                                vm = vm,
+                                size = cellSize,
+                                modifier = Modifier.shadow(10.dp, CircleShape)
+                            )
+                            genreArtwork -> GenreArtwork(
+                                name = group.name,
+                                size = cellSize,
+                                corner = 12.dp,
+                                modifier = Modifier.shadow(10.dp, shape)
+                            )
+                            else -> TrackArtwork(
+                                url = group.artwork,
+                                size = cellSize,
+                                corner = 12.dp,
+                                contentDescription = "Artwork for ${group.name}",
+                                modifier = Modifier.shadow(10.dp, shape)
+                            )
+                        }
+                        if (allFavorite) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(8.dp)
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.58f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Favorite,
+                                    contentDescription = "Favourited",
+                                    tint = OpenfyColors.BrightHighlight,
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
                         }
-                        Text(
-                            group.name,
-                            Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 2.dp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontWeight = FontWeight.SemiBold
+                        OpenfyPlayFab(
+                            onClick = { onPlay(group) },
+                            size = 38.dp,
+                            elevation = 10.dp,
+                            contentDescription = "Play ${group.name}",
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(if (artistArtwork) 6.dp else 8.dp)
                         )
-                        Text(
-                            "${group.tracks.size} song${if (group.tracks.size == 1) "" else "s"}",
-                            Modifier.padding(horizontal = 10.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            val allFavorite = group.tracks.isNotEmpty() && group.tracks.all { it.id in favoriteIds }
-                            IconButton(onClick = { onToggleFavorite(group) }) {
-                                Icon(
-                                    if (allFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                    contentDescription = "Favourite ${group.name}",
-                                    tint = if (allFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(Modifier.weight(1f))
-                            IconButton(onClick = { onPlay(group) }) {
-                                Icon(
-                                    Icons.Default.PlayArrow,
-                                    contentDescription = "Play ${group.name}",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
                     }
+                    Spacer(Modifier.height(9.dp))
+                    Text(
+                        text = group.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = OpenfyColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = if (artistArtwork) TextAlign.Center else TextAlign.Start
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "${group.tracks.size} song${if (group.tracks.size == 1) "" else "s"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OpenfyColors.TextSecondary,
+                        textAlign = if (artistArtwork) TextAlign.Center else TextAlign.Start
+                    )
                 }
             }
         }
@@ -878,70 +1118,125 @@ private fun LibraryCollectionGrid(
 }
 
 @Composable
-private fun LibraryCollectionDialog(
+private fun LibraryCollectionSheet(
     group: AppViewModel.LibraryGroup,
+    isGenre: Boolean,
     favoriteIds: Set<String>,
+    currentTrackId: String?,
     onDismiss: () -> Unit,
     onPlayAll: () -> Unit,
     onPlayTrack: (Int) -> Unit,
     onEdit: (DownloadedTrackEntity) -> Unit,
     onToggleFavorite: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = OpenfyColors.ElevatedSurface,
-        shape = RoundedCornerShape(16.dp),
-        title = { Text(group.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-        text = {
-            Column {
-                Text(
-                    "${group.tracks.size} song${if (group.tracks.size == 1) "" else "s"}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+    val allFav = group.tracks.isNotEmpty() && group.tracks.all { it.id in favoriteIds }
+    val accent = rememberArtworkAccentColor(group.artwork, fallback = OpenfyColors.PrimaryAccent)
+
+    OpenfyModalSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(0.0f to accent.copy(alpha = 0.22f), 0.45f to Color.Transparent)
+                    )
                 )
-                Spacer(Modifier.height(6.dp))
-                LazyColumn(Modifier.heightIn(max = 400.dp)) {
-                    itemsIndexed(group.tracks, key = { _, track -> track.id }) { index, track ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onPlayTrack(index)
-                                    onDismiss()
-                                }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            TrackArtwork(url = track.thumbnailUrl, size = 40.dp, corner = 6.dp)
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    track.artist,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isGenre) {
+                    GenreArtwork(name = group.name, size = 74.dp, corner = 12.dp)
+                } else {
+                    TrackArtwork(
+                        url = group.artwork,
+                        size = 74.dp,
+                        corner = 12.dp,
+                        modifier = Modifier.shadow(12.dp, RoundedCornerShape(12.dp))
+                    )
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = if (isGenre) "GENRE" else "ALBUM",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = OpenfyColors.BrightHighlight
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = group.name,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = OpenfyColors.TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${group.tracks.size} song${if (group.tracks.size == 1) "" else "s"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OpenfyColors.TextSecondary
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OpenfyCircleIconButton(
+                    icon = if (allFav) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                    contentDescription = if (allFav) "Unfavourite" else "Favourite",
+                    onClick = onToggleFavorite,
+                    size = 42.dp,
+                    iconSize = 21.dp,
+                    containerColor = if (allFav) OpenfyColors.PrimaryAccent.copy(alpha = 0.18f) else OpenfyColors.InteractiveSurface,
+                    contentColor = if (allFav) OpenfyColors.BrightHighlight else Color.White
+                )
+                Spacer(Modifier.weight(1f))
+                OpenfyPlayFab(onClick = onPlayAll, size = 50.dp, contentDescription = "Play all")
+            }
+            HorizontalDivider(color = OpenfyColors.HairlineDivider, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 380.dp),
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
+                itemsIndexed(group.tracks, key = { _, track -> track.id }) { index, track ->
+                    val isCurrent = currentTrackId == track.id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onPlayTrack(index)
+                                onDismiss()
                             }
-                            IconButton(onClick = { onEdit(track) }) {
-                                Icon(Icons.Default.Edit, contentDescription = "Edit ${track.title}")
-                            }
+                            .padding(start = 20.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TrackArtwork(url = track.thumbnailUrl, size = 44.dp, corner = 8.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = track.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (isCurrent) OpenfyColors.BrightHighlight else OpenfyColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = track.artist,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OpenfyColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = { onEdit(track) }, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "Edit ${track.title}", tint = OpenfyColors.TextSecondary, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            Row {
-                TextButton(onClick = onToggleFavorite) {
-                    Text(if (group.tracks.isNotEmpty() && group.tracks.all { it.id in favoriteIds }) "Unfavourite" else "Favourite")
-                }
-                TextButton(onClick = onPlayAll) { Text("Play all") }
-                TextButton(onClick = onDismiss) { Text("Close") }
-            }
         }
-    )
+    }
 }
 
 @Composable
@@ -949,19 +1244,25 @@ private fun PlaylistList(
     playlists: List<PlaylistSummary>,
     nav: NavController,
     vm: AppViewModel,
+    bottomPadding: androidx.compose.ui.unit.Dp,
     selectionMode: Boolean = false,
     selectedIds: Set<String> = emptySet(),
-    onLongPress: (String) -> Unit = {}
+    onLongPress: (String) -> Unit = {},
+    onOpenOptions: (PlaylistSummary) -> Unit = {}
 ) {
     if (playlists.isEmpty()) {
-        Text(
-            "No playlists yet. Create one in the Favourites tab.",
-            Modifier.padding(16.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+        OpenfyEmptyState(
+            icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+            title = "No playlists yet",
+            subtitle = "Create a playlist from the Favourites tab.",
+            modifier = Modifier.padding(bottom = bottomPadding)
         )
         return
     }
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 6.dp, bottom = bottomPadding)
+    ) {
         items(playlists, key = { it.id }) { playlist ->
             var trackIds by remember(playlist.id, playlist.trackCount) { mutableStateOf<List<String>>(emptyList()) }
             LaunchedEffect(playlist.id, selectionMode, selectedIds.size) {
@@ -969,11 +1270,11 @@ private fun PlaylistList(
             }
             val selectedCount = trackIds.count { it in selectedIds }
             val allSelected = trackIds.isNotEmpty() && selectedCount == trackIds.size
-            Card(
-                Modifier
+            Row(
+                modifier = Modifier
                     .fillMaxWidth()
                     .animateItemPlacement()
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .background(if (selectionMode && allSelected) OpenfyColors.PrimaryAccent.copy(alpha = 0.12f) else Color.Transparent)
                     .combinedClickable(
                         onClick = {
                             if (selectionMode) {
@@ -986,59 +1287,44 @@ private fun PlaylistList(
                             onLongPress(playlist.id)
                             if (trackIds.isNotEmpty()) vm.addLibrarySelection(trackIds) else vm.selectPlaylistTracks(playlist.id)
                         }
-                    ),
-                colors = CardDefaults.cardColors(containerColor = OpenfyColors.CardSurface),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, OpenfyColors.HairlineDivider)
+                    )
+                    .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (selectionMode) {
-                        Checkbox(
-                            checked = allSelected,
-                            onCheckedChange = {
-                                if (allSelected) vm.removeLibrarySelection(trackIds) else vm.addLibrarySelection(trackIds)
+                if (selectionMode) {
+                    SelectionCheckDot(allSelected)
+                    Spacer(Modifier.width(12.dp))
+                }
+                TrackArtwork(url = playlist.artwork, size = 56.dp, corner = 10.dp)
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = playlist.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = OpenfyColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = if (selectionMode && trackIds.isNotEmpty()) {
+                            "$selectedCount of ${trackIds.size} selected"
+                        } else {
+                            buildString {
+                                append("Playlist · ${playlist.trackCount} song${if (playlist.trackCount == 1) "" else "s"}")
+                                val dur = formatTotalDuration(playlist.totalDurationSeconds)
+                                if (dur.isNotEmpty()) append(" · $dur")
                             }
-                        )
-                        Spacer(Modifier.width(4.dp))
-                    }
-                    TrackArtwork(url = playlist.artwork, size = 48.dp, corner = 8.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(playlist.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
-                        Text(
-                            if (selectionMode && trackIds.isNotEmpty())
-                                "$selectedCount of ${trackIds.size} selected"
-                            else
-                                buildString {
-                                    append("${playlist.trackCount} song${if (playlist.trackCount == 1) "" else "s"}")
-                                    val dur = formatTotalDuration(playlist.totalDurationSeconds)
-                                    if (dur.isNotEmpty()) { append(" • "); append(dur) }
-                                },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    if (!selectionMode) {
-                        IconButton(onClick = { vm.playPlaylist(playlist.id) }) {
-                            Icon(Icons.Default.PlayArrow, "Play playlist")
-                        }
-                        IconButton(onClick = { vm.playPlaylist(playlist.id, shuffle = true) }) {
-                            Icon(Icons.Default.Shuffle, "Shuffle playlist")
-                        }
-                        var menuOpen by remember { mutableStateOf(false) }
-                        Box {
-                            IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, "Playlist options") }
-                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                DropdownMenuItem(
-                                    text = { Text("Open") },
-                                    onClick = { menuOpen = false; nav.navigate("favourites/${playlist.id}") }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Delete playlist") },
-                                    onClick = { menuOpen = false; vm.deletePlaylist(playlist.id) }
-                                )
-                            }
-                        }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OpenfyColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (!selectionMode) {
+                    IconButton(onClick = { onOpenOptions(playlist) }, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Rounded.MoreVert, "Playlist options", tint = OpenfyColors.TextSecondary, modifier = Modifier.size(20.dp))
                     }
                 }
             }
@@ -1049,166 +1335,135 @@ private fun PlaylistList(
 @Composable
 private fun LibraryTrackRow(
     track: DownloadedTrackEntity,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
     onPlay: () -> Unit,
-    onPlayNext: () -> Unit,
-    onAddToQueue: () -> Unit,
+    onOpenOptions: () -> Unit,
     isFavorite: Boolean = false,
-    onToggleFavorite: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
-    onAddToPlaylist: () -> Unit,
     selectionMode: Boolean = false,
     checked: Boolean = false,
     onToggleSelected: () -> Unit = {},
     onLongPress: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var menuOpen by remember { mutableStateOf(false) }
+    val sizeBytes = remember(track.id, track.localPath) { fileSize(track) }
+    val subtitle = remember(track.artist, track.album, track.durationSeconds, sizeBytes) {
+        buildList {
+            add(track.artist)
+            val cleanAlbum = track.album.takeIf { it.isNotBlank() && !it.equals("Uncategorized", ignoreCase = true) }
+            if (cleanAlbum != null && !cleanAlbum.equals(track.title, ignoreCase = true)) add(cleanAlbum)
+            if (track.durationSeconds > 0L) add(formatTime(track.durationSeconds * 1000L))
+            if (sizeBytes > 0L) add(formatBytes(sizeBytes))
+        }.joinToString(" · ")
+    }
+
     Row(
-        modifier
+        modifier = modifier
             .fillMaxWidth()
+            .background(if (selectionMode && checked) OpenfyColors.PrimaryAccent.copy(alpha = 0.12f) else Color.Transparent)
             .combinedClickable(
                 onClick = { if (selectionMode) onToggleSelected() else onPlay() },
                 onLongClick = onLongPress
             )
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (selectionMode) {
-            Checkbox(checked = checked, onCheckedChange = { onToggleSelected() })
-            Spacer(Modifier.width(4.dp))
+            SelectionCheckDot(checked)
+            Spacer(Modifier.width(12.dp))
         }
-        TrackArtwork(url = track.thumbnailUrl, size = 48.dp, corner = 8.dp)
-        Spacer(Modifier.width(10.dp))
+        TrackArtwork(url = track.thumbnailUrl, size = 50.dp, corner = 8.dp)
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(
-                track.title,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                fontWeight = FontWeight.Medium
-            )
-            val dur = formatTrackDuration(track.durationSeconds)
-            Text(
-                buildString {
-                    append(track.artist)
-                    append(" • ")
-                    append(track.album)
-                    if (dur.isNotEmpty()) { append(" • "); append(dur) }
-                    val size = fileSize(track)
-                    if (size > 0L) {
-                        append(" • ")
-                        append(formatBytes(size))
-                    }
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        if (!selectionMode) {
-            IconButton(onClick = onToggleFavorite, modifier = Modifier.size(38.dp)) {
-                Icon(
-                    if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    contentDescription = "Favorite",
-                    tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isCurrent) {
+                    PlayingIndicator(playing = isPlaying, modifier = Modifier.padding(end = 6.dp))
+                }
+                Text(
+                    text = track.title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
+                    color = if (isCurrent) OpenfyColors.BrightHighlight else OpenfyColors.TextPrimary
                 )
             }
-            IconButton(onClick = onPlay, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Default.PlayArrow, "Play")
+            Spacer(Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                DownloadedMiniBadge(modifier = Modifier.padding(end = 6.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OpenfyColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            Box {
-                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.MoreVert, "More options")
-                }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.PlayArrow, null) },
-                        text = { Text("Play") },
-                        onClick = { menuOpen = false; onPlay() }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) },
-                        text = { Text("Play next") },
-                        onClick = { menuOpen = false; onPlayNext() }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, null) },
-                        text = { Text("Add to queue") },
-                        onClick = { menuOpen = false; onAddToQueue() }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
-                        text = { Text("Add to playlist") },
-                        onClick = { menuOpen = false; onAddToPlaylist() }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.Edit, null) },
-                        text = { Text("Edit album/genre") },
-                        onClick = { menuOpen = false; onEdit() }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.SelectAll, null) },
-                        text = { Text("Select") },
-                        onClick = { menuOpen = false; onLongPress() }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) },
-                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                        onClick = { menuOpen = false; onDelete() }
-                    )
-                }
+        }
+        if (!selectionMode) {
+            if (isFavorite) {
+                Icon(
+                    imageVector = Icons.Rounded.Favorite,
+                    contentDescription = "Favourited",
+                    tint = OpenfyColors.BrightHighlight,
+                    modifier = Modifier.padding(end = 4.dp).size(16.dp)
+                )
+            }
+            IconButton(onClick = onOpenOptions, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Rounded.MoreVert, "More options", tint = OpenfyColors.TextSecondary, modifier = Modifier.size(20.dp))
             }
         }
     }
 }
 
 @Composable
-private fun TrackDetailsDialog(
+private fun TrackDetailsSheet(
     track: DownloadedTrackEntity,
     onDismiss: () -> Unit,
     onSave: (String, String) -> Unit
 ) {
     var album by remember(track.id) { mutableStateOf(track.album) }
     var genre by remember(track.id) { mutableStateOf(track.genre) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = OpenfyColors.ElevatedSurface,
-        shape = RoundedCornerShape(16.dp),
-        title = { Text("Details for ${track.title}", maxLines = 2, overflow = TextOverflow.Ellipsis) },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = album,
-                    onValueChange = { album = it },
-                    label = { Text("Album") },
-                    placeholder = { Text("Uncategorized") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = genre,
-                    onValueChange = { genre = it },
-                    label = { Text("Genre") },
-                    placeholder = { Text("Uncategorized") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+    OpenfyModalSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+            Spacer(Modifier.height(6.dp))
+            Text("Edit details", style = MaterialTheme.typography.headlineSmall, color = OpenfyColors.TextPrimary)
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.bodySmall,
+                color = OpenfyColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(16.dp))
+            OpenfyTextField(
+                value = album,
+                onValueChange = { album = it },
+                label = "Album",
+                placeholder = "Uncategorized"
+            )
+            Spacer(Modifier.height(12.dp))
+            OpenfyTextField(
+                value = genre,
+                onValueChange = { genre = it },
+                label = "Genre",
+                placeholder = "e.g. Indie, Electronic"
+            )
+            Spacer(Modifier.height(20.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OpenfyTonalPillButton(text = "Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
+                OpenfyPrimaryPillButton(
+                    text = "Save",
+                    onClick = { onSave(album, genre); onDismiss() },
+                    modifier = Modifier.weight(1f)
                 )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { onSave(album, genre); onDismiss() }) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
-}
-
-
-private fun formatTrackDuration(seconds: Long): String {
-    if (seconds <= 0) return ""
-    val minutes = maxOf(1, ((seconds + 30) / 60).toInt())
-    return "$minutes min"
+            Spacer(Modifier.height(14.dp))
+        }
+    }
 }
 
 private fun formatTotalDuration(seconds: Long): String {
