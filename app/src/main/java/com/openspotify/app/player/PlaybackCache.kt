@@ -34,11 +34,37 @@ internal object PlaybackCache {
         CacheWriter(dataSourceFactory(context).createDataSource(), dataSpec, null, null).cache()
     }
 
+    fun cacheSizeBytes(context: Context): Long {
+        val activeCache = cache
+        if (activeCache != null) {
+            return activeCache.cacheSpace.coerceAtLeast(0L)
+        }
+        val dir = cacheDir(context)
+        if (!dir.exists()) return 0L
+        return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }.coerceAtLeast(0L)
+    }
+
+    suspend fun clearCache(context: Context) {
+        withContext(Dispatchers.IO) {
+            val activeCache = cache
+            if (activeCache != null) {
+                activeCache.keys.toList().forEach { key ->
+                    runCatching { activeCache.removeResource(key) }
+                }
+            } else {
+                cacheDir(context).deleteRecursively()
+            }
+        }
+    }
+
+    private fun cacheDir(context: Context): File =
+        File(context.applicationContext.cacheDir, "playback-audio")
+
     private fun cache(context: Context): SimpleCache {
         cache?.let { return it }
         return synchronized(this) {
             cache ?: SimpleCache(
-                File(context.applicationContext.cacheDir, "playback-audio"),
+                cacheDir(context),
                 LeastRecentlyUsedCacheEvictor(MAX_CACHE_BYTES),
                 StandaloneDatabaseProvider(context.applicationContext)
             ).also { cache = it }
