@@ -9,13 +9,15 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -23,10 +25,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -46,7 +44,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
-        hideSystemBars()
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         DownloadQueueManager.resumePendingIfAny(this)
         val permissions = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -63,21 +61,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars()
-    }
-
-    private fun hideSystemBars() {
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.systemBars())
-    }
-
     override fun onDestroy() {
         if (isFinishing) {
-            PlayerController.stopAndRelease()
+            PlayerController.release()
         }
         super.onDestroy()
     }
@@ -88,7 +74,7 @@ private fun AppShell() {
     val nav = rememberNavController()
     val vm: AppViewModel = viewModel()
     val backStackEntry by nav.currentBackStackEntryAsState()
-    val route = (backStackEntry?.destination?.route ?: "search").substringBefore("/")
+    val route = (backStackEntry?.destination?.route ?: "home").substringBefore("/")
 
     DisposableEffect(Unit) {
         PlayerController.connect(nav.context.applicationContext)
@@ -97,7 +83,7 @@ private fun AppShell() {
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             Column {
                 MiniPlayer(nav, vm)
@@ -105,24 +91,28 @@ private fun AppShell() {
             }
         }
     ) { padding ->
-        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().padding(padding)) {
+        Box(Modifier.fillMaxSize().padding(padding)) {
             NavHost(
                 navController = nav,
                 startDestination = "home",
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize(),
+                enterTransition = { fadeIn(animationSpec = tween(180)) },
+                exitTransition = { fadeOut(animationSpec = tween(180)) },
+                popEnterTransition = { fadeIn(animationSpec = tween(180)) },
+                popExitTransition = { fadeOut(animationSpec = tween(180)) }
             ) {
-            composable("home") { HomeScreen(vm, nav) }
-            composable("artist/{artistName}") { entry ->
-                ArtistScreen(vm, nav, Uri.decode(entry.arguments?.getString("artistName").orEmpty()))
+                composable("home") { HomeScreen(vm, nav) }
+                composable("artist/{artistName}") { entry ->
+                    ArtistScreen(vm, nav, Uri.decode(entry.arguments?.getString("artistName").orEmpty()))
+                }
+                composable("search") { SearchScreen(vm, nav) }
+                composable("library") { LibraryScreen(vm, nav) }
+                composable("favourites") { FavouritesScreen(vm, null) }
+                composable("favourites/{playlistId}") { entry ->
+                    FavouritesScreen(vm, entry.arguments?.getString("playlistId"))
+                }
+                composable("player") { PlayerScreen(nav, vm) }
             }
-            composable("search") { SearchScreen(vm) }
-            composable("library") { LibraryScreen(vm, nav) }
-            composable("favourites") { FavouritesScreen(vm, null) }
-            composable("favourites/{playlistId}") { entry ->
-                FavouritesScreen(vm, entry.arguments?.getString("playlistId"))
-            }
-            composable("player") { PlayerScreen(nav, vm) }
-        }
         }
     }
     DuplicateChoiceDialog(vm)
