@@ -55,11 +55,10 @@ open class JsonPostProvider(
         Mp3Result(url)
     }
 
-    private fun execute(request: Request): String {
-        val response = client.newCall(request).execute()
+    private fun execute(request: Request): String = client.newCall(request).execute().use { response ->
         val text = response.body?.string().orEmpty()
         if (!response.isSuccessful) throw ConvertException("$name HTTP ${response.code}: ${text.take(160)}")
-        return text
+        text
     }
 }
 
@@ -81,11 +80,10 @@ class QueryGetProvider(
         Mp3Result(url)
     }
 
-    private fun execute(request: Request): String {
-        val response = client.newCall(request).execute()
+    private fun execute(request: Request): String = client.newCall(request).execute().use { response ->
         val text = response.body?.string().orEmpty()
         if (!response.isSuccessful) throw ConvertException("$name HTTP ${response.code}: ${text.take(160)}")
-        return text
+        text
     }
 }
 
@@ -153,11 +151,10 @@ class VeviozJobProvider(
         Request.Builder().url(url).addHeader("Accept", "application/json").addHeader("Content-Type", "application/json").post(body).build()
     )
 
-    private fun execute(request: Request): String {
-        val response = client.newCall(request).execute()
+    private fun execute(request: Request): String = client.newCall(request).execute().use { response ->
         val text = response.body?.string().orEmpty()
         if (!response.isSuccessful) throw ConvertException("$name HTTP ${response.code}: ${text.take(160)}")
-        return text
+        text
     }
 }
 
@@ -175,9 +172,11 @@ class ScriptRedirectProvider(
             .addHeader("User-Agent", "Mozilla/5.0")
             .get()
             .build()
-        val response = client.newCall(request).execute()
-        val html = response.body?.string().orEmpty().replace("&amp;", "&")
-        if (!response.isSuccessful) throw ConvertException("$name HTTP ${response.code}: ${html.take(160)}")
+        val html = client.newCall(request).execute().use { response ->
+            val bodyText = response.body?.string().orEmpty().replace("&amp;", "&")
+            if (!response.isSuccessful) throw ConvertException("$name HTTP ${response.code}: ${bodyText.take(160)}")
+            bodyText
+        }
 
         val patterns = listOf(
             Regex("""window\.location(?:\.href)?\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE),
@@ -215,10 +214,12 @@ class LegacyVeviozButtonProvider(
             .addHeader("User-Agent", "Mozilla/5.0")
             .get()
             .build()
-        val response = client.newCall(request).execute()
-        val text = response.body?.string().orEmpty().replace("&amp;", "&")
-        val finalUrl = response.request.url.toString()
-        if (!response.isSuccessful) throw ConvertException("$name HTTP ${response.code}: ${text.take(160)}")
+        val (text, finalUrl) = client.newCall(request).execute().use { response ->
+            val bodyText = response.body?.string().orEmpty().replace("&amp;", "&")
+            val resolvedUrl = response.request.url.toString()
+            if (!response.isSuccessful) throw ConvertException("$name HTTP ${response.code}: ${bodyText.take(160)}")
+            bodyText to resolvedUrl
+        }
         if (finalUrl.contains(".mp3", ignoreCase = true)) return@withContext Mp3Result(finalUrl)
         val url = parseFirstUrl(text) ?: throw ConvertException("$name: no MP3 URL in response (${text.take(160)})")
         Mp3Result(url)

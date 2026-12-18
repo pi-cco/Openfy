@@ -1,31 +1,30 @@
 package com.openspotify.app.data.search
 
+import com.openspotify.app.data.artist.ArtistAlbumCatalogPolicy
 import com.openspotify.app.data.model.CollectionKind
 import com.openspotify.app.data.model.SearchCollection
 import com.openspotify.app.data.model.SearchItem
 import com.openspotify.app.data.model.SearchItemKind
 import com.openspotify.app.data.model.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.schabi.newpipe.extractor.NewPipe
-import org.schabi.newpipe.extractor.Page
-import org.schabi.newpipe.extractor.ServiceList
-import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
-import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
-import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
-import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
-import org.schabi.newpipe.extractor.playlist.PlaylistInfo
-import org.schabi.newpipe.extractor.search.SearchInfo
-import org.schabi.newpipe.extractor.stream.StreamInfo
-import org.schabi.newpipe.extractor.stream.StreamInfoItem
-import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
-import com.openspotify.app.data.artist.ArtistAlbumCatalogPolicy
-import kotlinx.coroutines.CancellationException
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.Page
+import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
+import org.schabi.newpipe.extractor.playlist.PlaylistInfo
+import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
+import org.schabi.newpipe.extractor.search.SearchInfo
+import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
+import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.util.concurrent.TimeUnit
 
 class YouTubeSearchProvider : SearchProvider {
@@ -36,9 +35,22 @@ class YouTubeSearchProvider : SearchProvider {
     }
 
     override suspend fun searchItems(query: String, limit: Int): List<SearchItem> {
-        val tracks = runCatching { search(query, limit) }.getOrDefault(emptyList())
-        val collections = runCatching { collections(query, limit) }.getOrDefault(emptyList())
-        return tracks.map { track ->
+        val streamItems = try {
+            searchStreamItems(query, limit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val collections = try {
+            collections(query, limit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+        return streamItems.map { streamItem ->
+            val track = streamItem.toTrack()
             SearchItem(
                 id = track.id,
                 kind = SearchItemKind.SONG,
@@ -47,7 +59,7 @@ class YouTubeSearchProvider : SearchProvider {
                 thumbnailUrl = track.thumbnailUrl,
                 durationSeconds = track.durationSeconds,
                 track = track,
-                publishedTime = null
+                publishedTime = streamItem.textualUploadDate?.takeIf { it.isNotBlank() }
             )
         } + collections.map { collection ->
             SearchItem(
@@ -65,12 +77,15 @@ class YouTubeSearchProvider : SearchProvider {
         }
     }
 
-    override suspend fun search(query: String, limit: Int): List<Track> = withContext(Dispatchers.IO) {
+    override suspend fun search(query: String, limit: Int): List<Track> =
+        searchStreamItems(query, limit).map { it.toTrack() }
+
+    private suspend fun searchStreamItems(query: String, limit: Int): List<StreamInfoItem> = withContext(Dispatchers.IO) {
         val service = ServiceList.YouTube
         val handler = service.getSearchQHFactory().fromQuery(query, listOf("all"), "")
         val info = SearchInfo.getInfo(service, handler)
         val items = info.relatedItems.orEmpty()
-        items.filterIsInstance<StreamInfoItem>().take(limit).map { it.toTrack() }
+        items.filterIsInstance<StreamInfoItem>().take(limit)
     }
 
     override suspend fun collections(query: String, limit: Int): List<SearchCollection> = withContext(Dispatchers.IO) {
@@ -158,7 +173,7 @@ class YouTubeSearchProvider : SearchProvider {
                 var page: Page? = tab.nextPage
                 val seenAlbumPages = mutableSetOf<String>()
                 while (page != null && albums.size < limit && seenAlbumPages.add(page.key())) {
-                    val more = ChannelTabInfo.getMoreItems(service, extractor.linkHandler as ListLinkHandler, page)
+                    val more = ChannelTabInfo.getMoreItems(service, extractor.linkHandler, page)
                     albums += more.items.filterIsInstance<PlaylistInfoItem>().mapNotNull { it.toArtistAlbum() }
                     page = more.nextPage
                 }
@@ -191,7 +206,7 @@ class YouTubeSearchProvider : SearchProvider {
                 val info = ChannelTabInfo.getInfo(extractor)
                 all.addAll(info.relatedItems.orEmpty().filterIsInstance<StreamInfoItem>())
                 var page: Page? = info.nextPage
-                val handler = extractor.linkHandler as ListLinkHandler
+                val handler = extractor.linkHandler
                 while (page != null && all.size < limit) {
                     val more = ChannelTabInfo.getMoreItems(service, handler, page)
                     all.addAll(more.items.filterIsInstance<StreamInfoItem>())

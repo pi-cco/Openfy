@@ -12,5 +12,9 @@ data class DownloadQueueItem(
     val message: String = "",
     val bytesDownloaded: Long = 0L,
     val totalBytes: Long = -1L,
-    val bytesPerSecond: Long = 0L
+    val bytesPerSecond: Long = 0L,
+    val durationSeconds: Long = 0L,
+    val thumbnailUrl: String? = null,
+    val album: String? = null,
+    val genre: String? = null
 )

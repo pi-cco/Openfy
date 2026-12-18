@@ -20,6 +20,9 @@ import com.openspotify.app.player.StreamPreloadPolicy
 import com.openspotify.app.util.FileNames
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -80,31 +83,69 @@ class DownloadManager(private val context: Context) {
         if (!dir.exists()) dir.mkdirs()
         val enriched = metadata.enrich(track)
         val stem = "${FileNames.safe(enriched.displayArtist)} - ${FileNames.safe(enriched.displayTitle)}"
-        val obtained = obtainAudio(enriched, dir, stem, onProgress)
-        val file = runCatching {
-            val bitrate = currentQuality().bitrateKbps ?: return@runCatching obtained
-            val mp3 = File(dir, "$stem.$bitrate.mp3")
-            OnDeviceConverter.transcodeToMp3(obtained, mp3, bitrate)
-            if (obtained.absolutePath != mp3.absolutePath) obtained.delete()
-            mp3
-        }.getOrDefault(obtained)
-        val entity = DownloadedTrackEntity(
-            id = enriched.id,
-            title = enriched.displayTitle,
-            artist = enriched.displayArtist,
-            durationSeconds = enriched.durationSeconds,
-            thumbnailUrl = enriched.thumbnailUrl ?: track.thumbnailUrl,
-            localPath = file.absolutePath,
-            album = existing?.album?.takeUnless { it == "Uncategorized" }
-                ?: enriched.album?.takeUnless { it.isNullOrBlank() } ?: "Uncategorized",
-            genre = existing?.genre?.takeUnless { it == "Uncategorized" }
-                ?: enriched.genre?.takeUnless { it.isNullOrBlank() } ?: "Uncategorized",
-            favorite = existing?.favorite ?: false,
-            playCount = existing?.playCount ?: 0,
-            lastPlayedAt = existing?.lastPlayedAt ?: 0
-        )
-        dao.upsert(entity)
-        entity
+        val attemptStem = "${stem}_${System.nanoTime()}"
+        val obtained = obtainAudio(enriched, dir, stem, attemptStem, onProgress)
+        val file = try {
+            val bitrate = currentQuality().bitrateKbps
+            if (bitrate == null) {
+                obtained
+            } else {
+                val mp3 = File(dir, "$stem.$bitrate.mp3")
+                val tempMp3 = File(dir, ".$attemptStem.$bitrate.mp3")
+                try {
+                    OnDeviceConverter.transcodeToMp3(obtained, tempMp3, bitrate)
+                    currentCoroutineContext().ensureActive()
+                    if (mp3.exists()) mp3.delete()
+                    if (!tempMp3.renameTo(mp3)) {
+                        try {
+                            tempMp3.copyTo(mp3, overwrite = true)
+                        } catch (t: Throwable) {
+                            if (mp3.exists()) mp3.delete()
+                            throw t
+                        } finally {
+                            tempMp3.delete()
+                        }
+                    }
+                    if (obtained.absolutePath != mp3.absolutePath) obtained.delete()
+                    mp3
+                } catch (e: CancellationException) {
+                    tempMp3.delete()
+                    obtained.delete()
+                    throw e
+                } catch (_: Exception) {
+                    tempMp3.delete()
+                    obtained
+                } finally {
+                    if (tempMp3.exists()) tempMp3.delete()
+                }
+            }
+        } catch (e: CancellationException) {
+            obtained.delete()
+            throw e
+        }
+        try {
+            currentCoroutineContext().ensureActive()
+            val entity = DownloadedTrackEntity(
+                id = enriched.id,
+                title = enriched.displayTitle,
+                artist = enriched.displayArtist,
+                durationSeconds = enriched.durationSeconds,
+                thumbnailUrl = enriched.thumbnailUrl ?: track.thumbnailUrl,
+                localPath = file.absolutePath,
+                album = existing?.album?.takeUnless { it == "Uncategorized" }
+                    ?: enriched.album?.takeUnless { it.isNullOrBlank() } ?: "Uncategorized",
+                genre = existing?.genre?.takeUnless { it == "Uncategorized" }
+                    ?: enriched.genre?.takeUnless { it.isNullOrBlank() } ?: "Uncategorized",
+                favorite = existing?.favorite ?: false,
+                playCount = existing?.playCount ?: 0,
+                lastPlayedAt = existing?.lastPlayedAt ?: 0
+            )
+            dao.upsert(entity)
+            entity
+        } catch (e: CancellationException) {
+            file.delete()
+            throw e
+        }
     }
 
     suspend fun resolveStream(track: Track): ResolvedAudio = withContext(Dispatchers.IO) {
@@ -145,8 +186,9 @@ class DownloadManager(private val context: Context) {
 
         // Invidious proxied audio (reliable when direct URL is IP-bound/blocked).
         try {
-            if (invidious == null || track.sourceUrl.isNullOrBlank()) throw IllegalStateException("unavailable")
-            val audio = invidious.resolveAudio(track.sourceUrl!!)
+            val sourceUrl = track.sourceUrl?.takeIf { it.isNotBlank() }
+            if (invidious == null || sourceUrl == null) throw IllegalStateException("unavailable")
+            val audio = invidious.resolveAudio(sourceUrl)
             val resolved = ResolvedAudio(audio.url, audio.extension.ifBlank { "m4a" })
             rememberResolved(track.id, resolved)
             return@withContext resolved
@@ -215,12 +257,20 @@ class DownloadManager(private val context: Context) {
      * converted to MP3 locally with FFmpeg. Every failure is reported so the
      * final error explains all three attempts.
      */
-    private suspend fun obtainAudio(track: Track, dir: File, stem: String, onProgress: ((Long, Long, Long) -> Unit)? = null): File {
+    private suspend fun obtainAudio(
+        track: Track,
+        dir: File,
+        stem: String,
+        attemptStem: String,
+        onProgress: ((Long, Long, Long) -> Unit)? = null
+    ): File {
         val failures = mutableListOf<String>()
 
         try {
             val audio = resolveAudio(track)
-            return saveRemote(audio, dir, stem, onProgress)
+            return saveRemote(audio, dir, stem, attemptStem, onProgress)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             failures += "Provider: ${message(e)}"
         }
@@ -228,22 +278,44 @@ class DownloadManager(private val context: Context) {
         try {
             val source = track.sourceUrl ?: throw IllegalStateException("missing source URL")
             val audio = Mp3Result(audioResolver.resolve(source), "m4a")
-            return saveRemote(audio, dir, stem, onProgress)
+            return saveRemote(audio, dir, stem, attemptStem, onProgress)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             failures += "Direct audio: ${message(e)}"
         }
 
-        if (invidious != null && !track.sourceUrl.isNullOrBlank()) {
+        val sourceUrl = track.sourceUrl?.takeIf { it.isNotBlank() }
+        if (invidious != null && sourceUrl != null) {
+            val raw = File(dir, ".$attemptStem.source.mp4")
+            val tempMp3 = File(dir, ".$attemptStem.mp3")
+            val mp3 = File(dir, "$stem.mp3")
             try {
-                val mp4 = invidious.resolveProgressiveMp4(track.sourceUrl!!)
-                val raw = File(dir, ".$stem.source.mp4")
+                val mp4 = invidious.resolveProgressiveMp4(sourceUrl)
                 downloadToFile(mp4.url, raw, onProgress)
-                val mp3 = File(dir, "$stem.mp3")
-                OnDeviceConverter.mp4ToMp3(raw, mp3, currentQuality().bitrateKbps ?: 192)
-                raw.delete()
+                OnDeviceConverter.mp4ToMp3(raw, tempMp3, currentQuality().bitrateKbps ?: 192)
+                currentCoroutineContext().ensureActive()
+                if (mp3.exists()) mp3.delete()
+                if (!tempMp3.renameTo(mp3)) {
+                    try {
+                        tempMp3.copyTo(mp3, overwrite = true)
+                    } catch (t: Throwable) {
+                        if (mp3.exists()) mp3.delete()
+                        throw t
+                    } finally {
+                        tempMp3.delete()
+                    }
+                }
                 return mp3
+            } catch (e: CancellationException) {
+                tempMp3.delete()
+                throw e
             } catch (e: Exception) {
+                tempMp3.delete()
                 failures += "On-device conversion: ${message(e)}"
+            } finally {
+                if (tempMp3.exists()) tempMp3.delete()
+                raw.delete()
             }
         } else {
             failures += "On-device conversion: unavailable"
@@ -257,15 +329,32 @@ class DownloadManager(private val context: Context) {
         return fallback.resolveMp3(url).first
     }
 
-    private fun saveRemote(audio: Mp3Result, dir: File, stem: String, onProgress: ((Long, Long, Long) -> Unit)? = null): File {
+    private suspend fun saveRemote(
+        audio: Mp3Result,
+        dir: File,
+        stem: String,
+        attemptStem: String,
+        onProgress: ((Long, Long, Long) -> Unit)? = null
+    ): File {
         val extension = audio.extension.ifBlank { "mp3" }
         val file = File(dir, "$stem.$extension")
-        val part = File(dir, ".$stem.$extension.part")
-        downloadToFile(audio.url, part, onProgress)
-        if (file.exists()) file.delete()
-        if (!part.renameTo(file)) {
-            part.copyTo(file, overwrite = true)
-            part.delete()
+        val part = File(dir, ".$attemptStem.$extension.part")
+        try {
+            downloadToFile(audio.url, part, onProgress)
+            currentCoroutineContext().ensureActive()
+            if (file.exists()) file.delete()
+            if (!part.renameTo(file)) {
+                try {
+                    part.copyTo(file, overwrite = true)
+                } catch (t: Throwable) {
+                    if (file.exists()) file.delete()
+                    throw t
+                } finally {
+                    part.delete()
+                }
+            }
+        } finally {
+            if (part.exists()) part.delete()
         }
         if (dir != context.cacheDir) {
             val mime = when (extension) {
@@ -280,43 +369,58 @@ class DownloadManager(private val context: Context) {
         return file
     }
 
-    private fun downloadToFile(url: String, target: File, onProgress: ((Long, Long, Long) -> Unit)? = null) {
-        val response = client.newCall(
+    private suspend fun downloadToFile(url: String, target: File, onProgress: ((Long, Long, Long) -> Unit)? = null) {
+        val call = client.newCall(
             Request.Builder()
                 .url(url)
                 .addHeader("User-Agent", "Mozilla/5.0")
                 .addHeader("Referer", "https://www.youtube.com/")
                 .get()
                 .build()
-        ).execute()
-        if (!response.isSuccessful) throw IllegalStateException("Audio download failed: HTTP ${response.code}")
-        val body = response.body ?: throw IllegalStateException("Audio download failed: empty body")
-        val total = body.contentLength()
-        body.byteStream().use { input ->
-            target.outputStream().use { output ->
-                val buf = ByteArray(16 * 1024)
-                var bytes = 0L
-                var lastTime = System.currentTimeMillis()
-                var lastBytes = 0L
-                var speed = 0L
-                while (true) {
-                    val read = input.read(buf)
-                    if (read == -1) break
-                    output.write(buf, 0, read)
-                    bytes += read
-                    val now = System.currentTimeMillis()
-                    val dt = now - lastTime
-                    if (dt >= 500) {
-                        speed = ((bytes - lastBytes) * 1000 / dt)
-                        lastBytes = bytes
-                        lastTime = now
+        )
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+            call.cancel()
+        }
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) throw IllegalStateException("Audio download failed: HTTP ${response.code}")
+                val body = response.body ?: throw IllegalStateException("Audio download failed: empty body")
+                val total = body.contentLength()
+                body.byteStream().use { input ->
+                    target.outputStream().use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        var bytes = 0L
+                        var lastTime = System.currentTimeMillis()
+                        var lastBytes = 0L
+                        var speed = 0L
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buf)
+                            if (read == -1) break
+                            output.write(buf, 0, read)
+                            bytes += read
+                            val now = System.currentTimeMillis()
+                            val dt = now - lastTime
+                            if (dt >= 500) {
+                                speed = ((bytes - lastBytes) * 1000 / dt)
+                                lastBytes = bytes
+                                lastTime = now
+                                onProgress?.invoke(bytes, total, speed)
+                            }
+                        }
+                        currentCoroutineContext().ensureActive()
                         onProgress?.invoke(bytes, total, speed)
                     }
                 }
-                onProgress?.invoke(bytes, total, speed)
+                if (target.length() == 0L) throw IllegalStateException("Audio download failed: empty file")
             }
+        } catch (t: Throwable) {
+            target.delete()
+            currentCoroutineContext().ensureActive()
+            throw t
+        } finally {
+            cancelHandle?.dispose()
         }
-        if (target.length() == 0L) throw IllegalStateException("Audio download failed: empty file")
     }
 
     private fun message(e: Exception): String = e.message?.take(180) ?: e::class.java.simpleName
