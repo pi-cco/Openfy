@@ -21,11 +21,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -96,7 +98,16 @@ fun SearchScreen(vm: AppViewModel) {
     val history by vm.recentSearches.collectAsState(initial = emptyList())
     val openCollection by vm.openCollection.collectAsState()
     val collectionTracks by vm.collectionTracks.collectAsState()
+    val collectionLoading by vm.collectionLoading.collectAsState()
+    val downloadedTracks by vm.library.collectAsState(initial = emptyList())
+    val downloadQueue by vm.downloadQueue.collectAsState()
     val offlineOnly by vm.offlineOnly.collectAsState()
+    val downloadedTrackIds = remember(downloadedTracks) { downloadedTracks.mapTo(mutableSetOf()) { it.id } }
+    val downloadingTrackIds = remember(downloadQueue) {
+        downloadQueue
+            .filter { it.state == DownloadState.QUEUED || it.state == DownloadState.DOWNLOADING }
+            .mapTo(mutableSetOf()) { it.trackId }
+    }
     var kindFilter by remember { mutableStateOf<SearchItemKind?>(null) }
 
     var minUploadYears by remember { mutableStateOf<Int?>(null) }
@@ -164,7 +175,9 @@ fun SearchScreen(vm: AppViewModel) {
                     }
                 },
                 actions = {
+                    SleepTimerStatus()
                     DownloadStatusControl(vm)
+                    AudioOutputPickerButton()
                     OfflineOnlyToggle(vm)
                     TopBarMenu(vm)
                 }
@@ -459,7 +472,7 @@ fun SearchScreen(vm: AppViewModel) {
             title = { Text("${collection.kind.label}: ${collection.title}") },
             text = {
                 Column {
-                    if (loading && collectionTracks.isEmpty()) {
+                    if (collectionLoading && collectionTracks.isEmpty()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(8.dp))
@@ -468,28 +481,58 @@ fun SearchScreen(vm: AppViewModel) {
                     } else if (collectionTracks.isEmpty()) {
                         Text("No songs found.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
+                        val downloadedCount = collectionTracks.count { it.id in downloadedTrackIds }
                         Text(
-                            "${collectionTracks.size} songs",
+                            "${collectionTracks.size} songs · $downloadedCount downloaded",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         LazyColumn(Modifier.heightIn(max = 380.dp)) {
                             items(collectionTracks, key = { it.id }) { track ->
+                                LaunchedEffect(track.id) {
+                                    vm.preloadTrack(track)
+                                }
+                                val isDownloaded = track.id in downloadedTrackIds
+                                val isDownloading = track.id in downloadingTrackIds
                                 Row(
                                     Modifier.fillMaxWidth().padding(vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(Modifier.weight(1f)) {
-                                        Text(track.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            track.displayTitle,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            color = if (isDownloaded) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                            }
+                                        )
                                         Text(
                                             listOf(track.displayArtist, track.durationText).filter { it.isNotBlank() }.joinToString(" • "),
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                                alpha = if (isDownloaded) 1f else 0.65f
+                                            ),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    IconButton(onClick = { vm.play(track) }) {
+                                    when {
+                                        isDownloaded -> Icon(
+                                            Icons.Default.CheckCircle,
+                                            contentDescription = "Downloaded"
+                                        )
+                                        isDownloading -> CircularProgressIndicator(
+                                            Modifier.padding(12.dp).size(24.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        else -> IconButton(onClick = { vm.downloadTrack(track) }) {
+                                            Icon(Icons.Default.Download, "Download ${track.displayTitle}")
+                                        }
+                                    }
+                                    IconButton(onClick = { vm.play(track, collectionTracks) }) {
                                         Icon(Icons.Default.PlayArrow, "Play ${track.displayTitle}")
                                     }
                                 }
@@ -501,7 +544,7 @@ fun SearchScreen(vm: AppViewModel) {
             confirmButton = {
                 TextButton(
                     onClick = { vm.downloadCollection(collection) },
-                    enabled = collectionTracks.isNotEmpty() && !loading
+                    enabled = collectionTracks.isNotEmpty() && !collectionLoading
                 ) { Text("Download all (${collectionTracks.size})") }
             },
             dismissButton = {
@@ -539,6 +582,9 @@ private fun SuggestionRow(text: String, recent: Boolean, onClick: () -> Unit) {
 @Composable
 private fun SongRow(item: SearchItem, checked: Boolean, vm: AppViewModel) {
     val track = item.track ?: return
+    LaunchedEffect(track.id) {
+        vm.preloadTrack(track)
+    }
     Row(
         Modifier
             .fillMaxWidth()
@@ -548,7 +594,28 @@ private fun SongRow(item: SearchItem, checked: Boolean, vm: AppViewModel) {
     ) {
         Checkbox(checked = checked, onCheckedChange = { vm.toggleSelected(item.key) })
         Spacer(Modifier.width(6.dp))
-        if (!item.thumbnailUrl.isNullOrBlank()) {
+        if (item.kind == SearchItemKind.ARTIST) {
+            Box(
+                Modifier.fillMaxWidth().height(100.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!item.thumbnailUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = item.thumbnailUrl,
+                        contentDescription = "Artist image for ${item.title}",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(88.dp).clip(CircleShape)
+                    )
+                } else {
+                    Icon(
+                        Icons.Default.Person,
+                        contentDescription = null,
+                        modifier = Modifier.size(88.dp).clip(CircleShape).padding(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else if (!item.thumbnailUrl.isNullOrBlank()) {
             AsyncImage(
                 model = item.thumbnailUrl,
                 contentDescription = null,

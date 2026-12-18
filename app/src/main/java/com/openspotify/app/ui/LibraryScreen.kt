@@ -3,13 +3,17 @@
 package com.openspotify.app.ui
 
 import android.content.Context
+import android.net.Uri
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -18,6 +22,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -37,6 +44,7 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -63,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
@@ -104,6 +113,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
     var confirmDelete by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
     var playlistTarget by remember { mutableStateOf<DownloadedTrackEntity?>(null) }
+    var openGroup by remember { mutableStateOf<AppViewModel.LibraryGroup?>(null) }
     var selectionExpandedGroups by remember { mutableStateOf(setOf<String>()) }
 
     fun enterSelectionWith(id: String, groupName: String? = null) {
@@ -160,6 +170,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                         }
                     },
                     actions = {
+                        SleepTimerStatus()
                         QualityMenu(vm)
                         IconButton(onClick = { vm.selectAllLibrary(visibleTracks.map { it.id }) }) {
                             Icon(Icons.Default.SelectAll, "Select all")
@@ -171,6 +182,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                             Icon(Icons.Default.Delete, "Delete selected")
                         }
                         DownloadStatusControl(vm)
+                        AudioOutputPickerButton()
                         OfflineOnlyToggle(vm)
                     }
                 )
@@ -178,7 +190,9 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                 TopAppBar(
                     title = { Text("Your Library") },
                     actions = {
+                        SleepTimerStatus()
                         DownloadStatusControl(vm)
+                        AudioOutputPickerButton()
                         OfflineOnlyToggle(vm)
                         TopBarMenu(vm)
                     }
@@ -265,6 +279,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                         selected = selected,
                         vm = vm,
                         genreArtwork = mode == "Genres",
+                        artistArtwork = mode == "Artists",
                         expandedGroups = selectionExpandedGroups,
                         onToggleExpanded = { name ->
                             selectionExpandedGroups = if (name in selectionExpandedGroups) selectionExpandedGroups - name else selectionExpandedGroups + name
@@ -295,14 +310,55 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                 )
                 else -> when (mode) {
                     "All" -> TrackList(tracks, vm, "No downloads yet.", onEdit = { editing = it }, onLongPress = { id -> enterSelectionWith(id) }, onAddToPlaylist = { playlistTarget = it }, favoriteIds = favoriteIds)
-                    "Artists" -> GroupList(artistGroups, vm, "No artists yet.", onEdit = { editing = it }, onLongPressGroup = { ids -> selectionMode = true; vm.addLibrarySelection(ids) }, onLongPressTrack = { id, group -> enterSelectionWith(id, group) }, favoriteIds = favoriteIds)
-                    "Albums" -> GroupList(albumGroups, vm, "No albums yet. Edit a track to set its album.", onEdit = { editing = it }, onLongPressGroup = { ids -> selectionMode = true; vm.addLibrarySelection(ids) }, onLongPressTrack = { id, group -> enterSelectionWith(id, group) }, favoriteIds = favoriteIds)
-                    "Genres" -> GroupList(genreGroups, vm, "No genres yet.", onEdit = { editing = it }, onLongPressGroup = { ids -> selectionMode = true; vm.addLibrarySelection(ids) }, onLongPressTrack = { id, group -> enterSelectionWith(id, group) }, genreArtwork = true, favoriteIds = favoriteIds)
+                    "Artists" -> LibraryCollectionGrid(
+                        groups = artistGroups,
+                        vm = vm,
+                        favoriteIds = favoriteIds,
+                        artistArtwork = true,
+                        emptyText = "No artists yet.",
+                        onOpen = { nav.navigate("artist/${Uri.encode(it.name)}") },
+                        onLongPress = { ids -> selectionMode = true; vm.addLibrarySelection(ids) },
+                        onPlay = { vm.playLibrary(it.tracks) },
+                        onToggleFavorite = { vm.toggleFavoriteTracks(it.tracks.map { track -> track.toTrack() }) }
+                    )
+                    "Albums" -> LibraryCollectionGrid(
+                        groups = albumGroups,
+                        vm = vm,
+                        favoriteIds = favoriteIds,
+                        emptyText = "No albums yet. Edit a track to set its album.",
+                        onOpen = { openGroup = it },
+                        onLongPress = { ids -> selectionMode = true; vm.addLibrarySelection(ids) },
+                        onPlay = { vm.playLibrary(it.tracks) },
+                        onToggleFavorite = { vm.toggleFavoriteTracks(it.tracks.map { track -> track.toTrack() }) }
+                    )
+                    "Genres" -> LibraryCollectionGrid(
+                        groups = genreGroups,
+                        vm = vm,
+                        favoriteIds = favoriteIds,
+                        genreArtwork = true,
+                        emptyText = "No genres yet.",
+                        onOpen = { openGroup = it },
+                        onLongPress = { ids -> selectionMode = true; vm.addLibrarySelection(ids) },
+                        onPlay = { vm.playLibrary(it.tracks) },
+                        onToggleFavorite = { vm.toggleFavoriteTracks(it.tracks.map { track -> track.toTrack() }) }
+                    )
                     "Playlists" -> PlaylistList(playlists, nav, vm, onLongPress = { selectionMode = true })
                     "Recent" -> TrackList(recentTracks, vm, "Nothing played yet.", onEdit = { editing = it }, onLongPress = { id -> enterSelectionWith(id) }, onAddToPlaylist = { playlistTarget = it }, favoriteIds = favoriteIds)
                 }
             }
         }
+    }
+
+    openGroup?.let { group ->
+        LibraryCollectionDialog(
+            group = group,
+            favoriteIds = favoriteIds,
+            onDismiss = { openGroup = null },
+            onPlayAll = { vm.playLibrary(group.tracks) },
+            onPlayTrack = { index -> vm.playLibrary(group.tracks, index) },
+            onEdit = { editing = it },
+            onToggleFavorite = { vm.toggleFavoriteTracks(group.tracks.map { track -> track.toTrack() }) }
+        )
     }
 
     val editingTrack = editing
@@ -454,6 +510,7 @@ private fun SelectionGroupList(
     selected: Set<String>,
     vm: AppViewModel,
     genreArtwork: Boolean = false,
+    artistArtwork: Boolean = false,
     expandedGroups: Set<String> = emptySet(),
     onToggleExpanded: (String) -> Unit = {}
 ) {
@@ -481,6 +538,8 @@ private fun SelectionGroupList(
                     Spacer(Modifier.width(8.dp))
                     if (genreArtwork) {
                         GenreArtwork(name = group.name, size = 42.dp)
+                    } else if (artistArtwork) {
+                        ArtistAvatar(name = group.name, vm = vm, size = 42.dp)
                     } else if (!group.artwork.isNullOrBlank()) {
                         AsyncImage(
                             model = group.artwork,
@@ -541,6 +600,157 @@ private fun SelectionGroupList(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LibraryCollectionGrid(
+    groups: List<AppViewModel.LibraryGroup>,
+    vm: AppViewModel,
+    favoriteIds: Set<String>,
+    emptyText: String,
+    onOpen: (AppViewModel.LibraryGroup) -> Unit,
+    onLongPress: (List<String>) -> Unit,
+    onPlay: (AppViewModel.LibraryGroup) -> Unit,
+    onToggleFavorite: (AppViewModel.LibraryGroup) -> Unit,
+    artistArtwork: Boolean = false,
+    genreArtwork: Boolean = false
+) {
+    if (groups.isEmpty()) {
+        Text(emptyText, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val columns = if (maxWidth < 600.dp) GridCells.Fixed(2) else GridCells.Adaptive(minSize = 200.dp)
+        LazyVerticalGrid(
+            columns = columns,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(groups, key = { it.name }) { group ->
+                Card(
+                    Modifier.fillMaxWidth().combinedClickable(
+                        onClick = { onOpen(group) },
+                        onLongClick = { onLongPress(group.tracks.map { it.id }) }
+                    ),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Column {
+                        Box(
+                            Modifier.fillMaxWidth().aspectRatio(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            when {
+                                artistArtwork -> ArtistAvatar(name = group.name, vm = vm, size = 132.dp)
+                                genreArtwork -> GenreArtwork(name = group.name, size = 132.dp)
+                                !group.artwork.isNullOrBlank() -> AsyncImage(
+                                    model = group.artwork,
+                                    contentDescription = "Artwork for ${group.name}",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                else -> Icon(
+                                    Icons.Default.LibraryMusic,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(72.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Text(
+                            group.name,
+                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            "${group.tracks.size} song${if (group.tracks.size == 1) "" else "s"}",
+                            Modifier.padding(horizontal = 10.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            val allFavorite = group.tracks.isNotEmpty() && group.tracks.all { it.id in favoriteIds }
+                            IconButton(onClick = { onToggleFavorite(group) }) {
+                                Icon(
+                                    if (allFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                    contentDescription = "Favourite ${group.name}",
+                                    tint = if (allFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.weight(1f))
+                            IconButton(onClick = { onPlay(group) }) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = "Play ${group.name}")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryCollectionDialog(
+    group: AppViewModel.LibraryGroup,
+    favoriteIds: Set<String>,
+    onDismiss: () -> Unit,
+    onPlayAll: () -> Unit,
+    onPlayTrack: (Int) -> Unit,
+    onEdit: (DownloadedTrackEntity) -> Unit,
+    onToggleFavorite: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(group.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column {
+                Text(
+                    "${group.tracks.size} songs",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                    items(group.tracks, key = { it.id }) { track ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                onPlayTrack(group.tracks.indexOf(track))
+                                onDismiss()
+                            }.padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    track.artist,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(onClick = { onEdit(track) }) {
+                                Icon(Icons.Default.Edit, contentDescription = "Edit ${track.title}")
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row {
+                TextButton(onClick = onToggleFavorite) {
+                    Text(if (group.tracks.isNotEmpty() && group.tracks.all { it.id in favoriteIds }) "Unfavourite" else "Favourite")
+                }
+                TextButton(onClick = onPlayAll) { Text("Play all") }
+                TextButton(onClick = onDismiss) { Text("Close") }
+            }
+        }
+    )
+}
+
 @Composable
 private fun GroupList(
     groups: List<AppViewModel.LibraryGroup>,
@@ -550,6 +760,7 @@ private fun GroupList(
     onLongPressGroup: (List<String>) -> Unit = {},
     onLongPressTrack: (String, String) -> Unit = { _, _ -> },
     genreArtwork: Boolean = false,
+    artistArtwork: Boolean = false,
     favoriteIds: Set<String> = emptySet()
 ) {
     if (groups.isEmpty()) {
@@ -560,12 +771,14 @@ private fun GroupList(
         items(groups, key = { it.name }) { group ->
             LibraryGroupCard(
                 group = group,
+                vm = vm,
                 onPlayAll = { vm.playLibrary(group.tracks) },
                 onPlayTrack = { _, index -> vm.playLibrary(group.tracks, index) },
                 onEdit = onEdit,
                 onLongPressGroup = { onLongPressGroup(group.tracks.map { it.id }) },
                 onLongPressTrack = { id -> onLongPressTrack(id, group.name) },
                 genreArtwork = genreArtwork,
+                artistArtwork = artistArtwork,
                 favoriteIds = favoriteIds,
                 onToggleFavoriteGroup = { vm.toggleFavoriteTracks(group.tracks.map { it.toTrack() }) },
                 onToggleFavoriteTrack = { vm.toggleFavorite(it.toTrack()) }
@@ -779,12 +992,14 @@ private fun LibraryTrackRow(
 @Composable
 private fun LibraryGroupCard(
     group: AppViewModel.LibraryGroup,
+    vm: AppViewModel,
     onPlayAll: () -> Unit,
     onPlayTrack: (DownloadedTrackEntity, Int) -> Unit,
     onEdit: (DownloadedTrackEntity) -> Unit,
     onLongPressGroup: () -> Unit = {},
     onLongPressTrack: (String) -> Unit = {},
     genreArtwork: Boolean = false,
+    artistArtwork: Boolean = false,
     favoriteIds: Set<String> = emptySet(),
     onToggleFavoriteGroup: () -> Unit = {},
     onToggleFavoriteTrack: (DownloadedTrackEntity) -> Unit = {}
@@ -800,6 +1015,8 @@ private fun LibraryGroupCard(
         ) {
             if (genreArtwork) {
                 GenreArtwork(name = group.name, size = 52.dp)
+            } else if (artistArtwork) {
+                ArtistAvatar(name = group.name, vm = vm, size = 48.dp)
             } else if (!group.artwork.isNullOrBlank()) {
                 AsyncImage(
                     model = group.artwork,

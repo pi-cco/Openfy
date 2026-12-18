@@ -3,6 +3,7 @@ package com.openspotify.app.player
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.SystemClock
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -19,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 object PlayerController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -30,9 +32,14 @@ object PlayerController {
     private var prefs: SharedPreferences? = null
     private var pendingPlay: (() -> Unit)? = null
     private var appContext: Context? = null
+    private var pendingResumeTrackId: String? = null
+    private var pendingResumePositionMs = 0L
+    private var lastPositionPersistedAtMs = 0L
+    private var onlineCollectionPlayback = false
 
     var onTrackPlayed: ((Track) -> Unit)? = null
     var onNextRequested: ((Track) -> Unit)? = null
+    var onResumeRequested: ((Track) -> Unit)? = null
 
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected
@@ -54,6 +61,9 @@ object PlayerController {
 
     private val _repeat = MutableStateFlow(false)
     val repeat: StateFlow<Boolean> = _repeat
+
+    private val _crossfadeSeconds = MutableStateFlow(PlaybackSettings.DEFAULT_CROSSFADE_SECONDS)
+    val crossfadeSeconds: StateFlow<Int> = _crossfadeSeconds
 
     private var _recommendationScope = MutableStateFlow(RecommendationScope.ACROSS_COLLECTIONS)
     val recommendationScope: StateFlow<RecommendationScope> get() = _recommendationScope
@@ -89,7 +99,18 @@ object PlayerController {
             controller?.let { syncProgress(it) }
             if (playbackState == Player.STATE_ENDED) {
                 val current = _currentTrack.value
-                if (current != null && onNextRequested != null) onNextRequested?.invoke(current) else nextInQueue()
+                val player = controller
+                val action = PlaybackModePolicy.playbackEndAction(
+                    hasNextMediaItem = player?.hasNextMediaItem() == true,
+                    repeatEnabled = _repeat.value && !onlineCollectionPlayback,
+                    hasRecommendation = onNextRequested != null
+                )
+                when (action) {
+                    PlaybackModePolicy.NextAction.QUEUE -> player?.seekToNextMediaItem()
+                    PlaybackModePolicy.NextAction.SMART -> current?.let { onNextRequested?.invoke(it) }
+                    PlaybackModePolicy.NextAction.NONE -> Unit
+                    PlaybackModePolicy.NextAction.HISTORY -> Unit
+                }
             }
         }
 
@@ -101,6 +122,7 @@ object PlayerController {
             _currentTrack.value = queue.getOrNull(index)
             _positionMs.value = 0
             if (!wasHistoryNavigation && index >= 0) {
+                persistLastTrack(queue[index])
                 pruneUserQueued(index)
                 recordHistory(index)
                 onTrackPlayed?.invoke(queue[index])
@@ -113,6 +135,11 @@ object PlayerController {
         if (prefs == null) {
             prefs = context.applicationContext.getSharedPreferences("player_prefs", Context.MODE_PRIVATE)
             _repeat.value = prefs?.getBoolean(KEY_REPEAT, false) ?: false
+            _crossfadeSeconds.value = prefs?.getInt(
+                PlaybackSettings.KEY_CROSSFADE_SECONDS,
+                PlaybackSettings.DEFAULT_CROSSFADE_SECONDS
+            )?.coerceIn(0, PlaybackSettings.MAX_CROSSFADE_SECONDS)
+                ?: PlaybackSettings.DEFAULT_CROSSFADE_SECONDS
             _recommendationScope = MutableStateFlow(
                 runCatching {
                     RecommendationScope.valueOf(
@@ -129,7 +156,14 @@ object PlayerController {
             try {
                 controller = future.get()
                 controller?.addListener(listener)
-                controller?.repeatMode = if (_repeat.value) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+                controller?.repeatMode =
+                    if (_repeat.value && !onlineCollectionPlayback) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+                syncShuffleMode()
+                val lastTrack = currentTrackForRestore()
+                controller?.pause()
+                controller?.stop()
+                controller?.clearMediaItems()
+                restoreLastTrack(lastTrack)
                 _isConnected.value = true
                 _isPlaying.value = controller?.isPlaying == true
                 startProgressLoop()
@@ -156,20 +190,102 @@ object PlayerController {
         sleepJob?.cancel()
         sleepJob = null
         _sleepRemainingSeconds.value = 0
+        val lastTrack = _currentTrack.value
+        val savedPositionMs = if (lastTrack != null) {
+            persistLastTrack(lastTrack)
+            val player = controller
+            val position = if (player != null && player.mediaItemCount > 0) {
+                player.currentPosition.coerceAtLeast(0L)
+            } else {
+                _positionMs.value
+            }
+            persistPlaybackPosition(lastTrack, position)
+            position
+        } else 0L
+        onlineCollectionPlayback = false
         try {
+            controller?.pause()
             controller?.stop()
             controller?.clearMediaItems()
         } catch (_: Exception) {}
         release()
-        queue = emptyList()
+        queue = lastTrack?.let(::listOf).orEmpty()
         uris = emptyMap()
-        _queue.value = emptyList()
+        _queue.value = queue
         _userQueuedIds.value = emptySet()
-        _currentIndex.value = -1
-        _currentTrack.value = null
-        _positionMs.value = 0
-        _durationMs.value = 0
+        _currentIndex.value = if (lastTrack != null) 0 else -1
+        _currentTrack.value = lastTrack
+        _positionMs.value = savedPositionMs
+        _durationMs.value = (lastTrack?.durationSeconds ?: 0L) * 1000L
         resetHistory()
+    }
+
+    private fun persistLastTrack(track: Track) {
+        val json = JSONObject().apply {
+            put("id", track.id)
+            put("title", track.title)
+            put("artist", track.artist)
+            put("durationSeconds", track.durationSeconds)
+            put("thumbnailUrl", track.thumbnailUrl)
+            put("sourceUrl", track.sourceUrl)
+            put("localPath", track.localPath)
+            put("album", track.album)
+            put("genre", track.genre)
+        }
+        val preferences = prefs ?: return
+        val editor = preferences.edit().putString(KEY_LAST_TRACK, json.toString())
+        if (preferences.getString(KEY_LAST_POSITION_TRACK_ID, null) != track.id) {
+            editor.putString(KEY_LAST_POSITION_TRACK_ID, track.id)
+                .putLong(KEY_LAST_POSITION_MS, 0L)
+        }
+        editor.apply()
+    }
+
+    private fun persistPlaybackPosition(track: Track, positionMs: Long) {
+        prefs?.edit()
+            ?.putString(KEY_LAST_POSITION_TRACK_ID, track.id)
+            ?.putLong(KEY_LAST_POSITION_MS, positionMs.coerceAtLeast(0L))
+            ?.apply()
+        lastPositionPersistedAtMs = SystemClock.elapsedRealtime()
+    }
+
+    private fun currentTrackForRestore(): Track? =
+        _currentTrack.value ?: queue.getOrNull(_currentIndex.value) ?: loadLastTrack()
+
+    private fun loadLastTrack(): Track? {
+        val raw = prefs?.getString(KEY_LAST_TRACK, null) ?: return null
+        return runCatching {
+            val json = JSONObject(raw)
+            Track(
+                id = json.getString("id"),
+                title = json.getString("title"),
+                artist = json.optString("artist"),
+                durationSeconds = json.optLong("durationSeconds"),
+                thumbnailUrl = json.optString("thumbnailUrl").takeUnless { it.isBlank() || it == "null" },
+                sourceUrl = json.optString("sourceUrl").takeUnless { it.isBlank() || it == "null" },
+                localPath = json.optString("localPath").takeUnless { it.isBlank() || it == "null" },
+                album = json.optString("album").takeUnless { it.isBlank() || it == "null" },
+                genre = json.optString("genre").takeUnless { it.isBlank() || it == "null" }
+            )
+        }.getOrNull()
+    }
+
+    private fun restoreLastTrack(track: Track?) {
+        if (track == null) return
+        val restoredPosition = PlaybackResumePolicy.positionToRestore(
+            savedTrackId = prefs?.getString(KEY_LAST_POSITION_TRACK_ID, null),
+            trackId = track.id,
+            savedPositionMs = prefs?.getLong(KEY_LAST_POSITION_MS, 0L) ?: 0L,
+            durationMs = track.durationSeconds * 1000L
+        )
+        pendingResumeTrackId = track.id.takeIf { restoredPosition > 0L }
+        pendingResumePositionMs = restoredPosition
+        queue = listOf(track)
+        _queue.value = queue
+        _currentIndex.value = 0
+        _currentTrack.value = track
+        _positionMs.value = restoredPosition
+        _durationMs.value = track.durationSeconds * 1000L
     }
 
     fun playLocal(tracks: List<Track>, startIndex: Int = 0) {
@@ -182,6 +298,11 @@ object PlayerController {
 
     fun playTracks(tracks: List<Track>, urisById: Map<String, String>, startIndex: Int = 0) {
         setQueue(tracks, startIndex) { track -> urisById[track.id] ?: track.localPath ?: "" }
+    }
+
+    fun setOnlineCollectionPlayback(enabled: Boolean) {
+        onlineCollectionPlayback = enabled
+        controller?.repeatMode = if (_repeat.value && !enabled) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
     }
 
     private fun resetHistory() {
@@ -249,11 +370,26 @@ object PlayerController {
         _queue.value = tracks
         val items = tracks.map { mediaItem(it, uris[it.id].orEmpty()) }
         val safeIndex = startIndex.coerceIn(0, items.lastIndex)
+        val startTrack = tracks[safeIndex]
+        val resumePositionMs = if (pendingResumeTrackId == startTrack.id) {
+            PlaybackResumePolicy.positionToRestore(
+                savedTrackId = pendingResumeTrackId,
+                trackId = startTrack.id,
+                savedPositionMs = pendingResumePositionMs,
+                durationMs = startTrack.durationSeconds * 1000L
+            )
+        } else {
+            0L
+        }
+        pendingResumeTrackId = null
+        pendingResumePositionMs = 0L
         _currentIndex.value = safeIndex
-        _currentTrack.value = tracks.getOrNull(safeIndex)
-        _positionMs.value = 0
+        _currentTrack.value = startTrack
+        persistLastTrack(startTrack)
+        persistPlaybackPosition(startTrack, resumePositionMs)
+        _positionMs.value = resumePositionMs
         controller?.let { player ->
-            player.setMediaItems(items, safeIndex, 0L)
+            player.setMediaItems(items, safeIndex, resumePositionMs)
             player.prepare()
             player.play()
         }
@@ -346,31 +482,48 @@ object PlayerController {
 
     fun playPause() {
         val player = controller ?: return
-        if (player.isPlaying) player.pause() else player.play()
+        if (player.isPlaying) {
+            player.pause()
+        } else if (player.mediaItemCount == 0) {
+            _currentTrack.value?.let { track ->
+                val resume = onResumeRequested
+                if (resume != null) resume(track) else pendingPlay = { onResumeRequested?.invoke(track) }
+            }
+        } else {
+            player.play()
+        }
     }
 
     /** Moves forward through previously heard songs before falling back to normal next. */
     fun next() {
         val player = controller ?: return
         val target = historyTarget(1)
-        if (target != null) {
-            val index = queue.indexOfFirst { it.id == target.second }
-            if (index >= 0 && index != _currentIndex.value) {
-                historyCursor = target.first
-                navigatingHistory = true
-                player.seekTo(index, 0L)
-                return
-            }
+        val historyIndex = target?.let { queue.indexOfFirst { item -> item.id == it.second } } ?: -1
+        val action = PlaybackModePolicy.nextAction(
+            hasHistoryTarget = historyIndex >= 0 && historyIndex != _currentIndex.value,
+            hasNextMediaItem = player.hasNextMediaItem(),
+            repeatEnabled = _repeat.value && !onlineCollectionPlayback,
+            hasRecommendation = onNextRequested != null
+        )
+        if (action == PlaybackModePolicy.NextAction.HISTORY && target != null) {
+            historyCursor = target.first
+            navigatingHistory = true
+            player.seekTo(historyIndex, 0L)
+            return
         }
         val current = _currentTrack.value
-        if (current != null) {
+        if (action == PlaybackModePolicy.NextAction.QUEUE) {
+            current?.let { recordSkipped(it.id) }
+            player.seekToNextMediaItem()
+        } else if (action == PlaybackModePolicy.NextAction.SMART && current != null) {
             recordSkipped(current.id)
-            if (onNextRequested != null) {
-                onNextRequested?.invoke(current)
-                return
+            onNextRequested?.invoke(current)
+        } else {
+            if (current != null) recordSkipped(current.id)
+            if (action == PlaybackModePolicy.NextAction.NONE) {
+                nextInQueue()
             }
         }
-        nextInQueue()
     }
 
     fun nextInQueue() {
@@ -438,13 +591,19 @@ object PlayerController {
 
     fun setShuffle(enabled: Boolean) {
         _shuffle.value = enabled
-        controller?.shuffleModeEnabled = enabled
+        syncShuffleMode()
     }
 
     fun toggleGlobalShuffle() = setGlobalShuffle(!_globalShuffle.value)
 
     fun setGlobalShuffle(enabled: Boolean) {
         _globalShuffle.value = enabled
+        syncShuffleMode()
+    }
+
+    private fun syncShuffleMode() {
+        controller?.shuffleModeEnabled =
+            PlaybackModePolicy.playerShuffleEnabled(_shuffle.value, _globalShuffle.value)
     }
 
     fun toggleRepeat() = setRepeat(!_repeat.value)
@@ -452,7 +611,14 @@ object PlayerController {
     fun setRepeat(enabled: Boolean) {
         _repeat.value = enabled
         prefs?.edit()?.putBoolean(KEY_REPEAT, enabled)?.apply()
-        controller?.repeatMode = if (enabled) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+        controller?.repeatMode =
+            if (enabled && !onlineCollectionPlayback) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+    }
+
+    fun setCrossfadeSeconds(seconds: Int) {
+        val safeSeconds = seconds.coerceIn(0, PlaybackSettings.MAX_CROSSFADE_SECONDS)
+        _crossfadeSeconds.value = safeSeconds
+        prefs?.edit()?.putInt(PlaybackSettings.KEY_CROSSFADE_SECONDS, safeSeconds)?.apply()
     }
 
     fun setRecommendationScope(scope: RecommendationScope) {
@@ -499,12 +665,23 @@ object PlayerController {
     }
 
     private fun syncProgress(player: Player) {
+        if (player.mediaItemCount == 0) return
         _positionMs.value = player.currentPosition.coerceAtLeast(0)
         _durationMs.value = player.duration.coerceAtLeast(0)
+        val track = _currentTrack.value ?: return
+        if (player.currentMediaItem?.mediaId != track.id) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPositionPersistedAtMs >= POSITION_PERSIST_INTERVAL_MS) {
+            persistPlaybackPosition(track, _positionMs.value)
+        }
     }
 
     private const val KEY_REPEAT = "repeat_playlist"
     private const val KEY_RECOMMENDATION_SCOPE = "recommendation_scope"
+    private const val KEY_LAST_TRACK = "last_played_track"
+    private const val KEY_LAST_POSITION_TRACK_ID = "last_played_track_position_id"
+    private const val KEY_LAST_POSITION_MS = "last_played_track_position_ms"
+    private const val POSITION_PERSIST_INTERVAL_MS = 5_000L
     private const val MAX_LISTEN_HISTORY = 100
     private const val MAX_SKIPPED_HISTORY = 20
 }

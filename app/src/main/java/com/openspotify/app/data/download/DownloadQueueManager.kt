@@ -227,7 +227,6 @@ object DownloadQueueManager {
             }
             if (!cancelled.contains(next.id)) {
                 update(next.id, state = DownloadState.DONE, message = "Completed", bytesPerSecond = 0L)
-                scheduleRemoval(next.id)
             }
         } catch (e: CancellationException) {
             update(next.id, state = DownloadState.CANCELLED, message = "Cancelled", bytesPerSecond = 0L)
@@ -261,17 +260,6 @@ object DownloadQueueManager {
         } finally {
             persistPending()
             refreshNotification()
-        }
-    }
-
-    private fun scheduleRemoval(id: String) {
-        scope.launch {
-            delay(2000)
-            val item = _queue.value.firstOrNull { it.id == id } ?: return@launch
-            if (item.state == DownloadState.DONE) {
-                _queue.value = _queue.value.filterNot { it.id == id }
-                refreshNotification()
-            }
         }
     }
 

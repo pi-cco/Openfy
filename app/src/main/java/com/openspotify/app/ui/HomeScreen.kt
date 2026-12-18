@@ -23,19 +23,24 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +69,9 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import com.openspotify.app.data.db.DownloadedTrackEntity
+import com.openspotify.app.data.artist.ArtistAlbumCatalogPolicy
+import com.openspotify.app.data.model.DownloadState
+import com.openspotify.app.data.model.SearchCollection
 import com.openspotify.app.player.PlayerController
 
 @Composable
@@ -189,7 +198,9 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
                     }
                 },
                 actions = {
+                    SleepTimerStatus()
                     DownloadStatusControl(vm)
+                    AudioOutputPickerButton()
                     OfflineOnlyToggle(vm)
                     TopBarMenu(vm)
                 }
@@ -213,7 +224,7 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
             contentPadding = PaddingValues(bottom = 16.dp)
         ) {
             if (quickCards.isNotEmpty()) {
-                item { SectionTitle("Good evening") }
+                item { SectionTitle("Home") }
                 item {
                     Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         quickCards.chunked(2).forEach { rowCards ->
@@ -221,6 +232,7 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
                                 rowCards.forEach { card ->
                                     QuickCard(
                                         card = card,
+                                        vm = vm,
                                         modifier = Modifier.weight(1f),
                                         onClick = { openCardOrArtist(card) },
                                         onPlay = { playHomeCard(card, vm) }
@@ -238,7 +250,7 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
                 item {
                     LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(recommended, key = { it.key }) { card ->
-                            SquareCard(card = card, onClick = { openCardOrArtist(card) }, onPlay = { playHomeCard(card, vm) })
+                            SquareCard(card = card, vm = vm, onClick = { openCardOrArtist(card) }, onPlay = { playHomeCard(card, vm) })
                         }
                     }
                 }
@@ -249,7 +261,7 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
                 item {
                     LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(recentCollections, key = { "recent-${it.key}" }) { card ->
-                            SquareCard(card = card, onClick = { openCardOrArtist(card) }, onPlay = { playHomeCard(card, vm) })
+                            SquareCard(card = card, vm = vm, onClick = { openCardOrArtist(card) }, onPlay = { playHomeCard(card, vm) })
                         }
                     }
                 }
@@ -260,7 +272,7 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
                 item {
                     LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(artists.take(10), key = { "top-artist-${it.key}" }) { card ->
-                            SquareCard(card = card, onClick = { openCardOrArtist(card) }, onPlay = { playHomeCard(card, vm) })
+                            SquareCard(card = card, vm = vm, onClick = { openCardOrArtist(card) }, onPlay = { playHomeCard(card, vm) })
                         }
                     }
                 }
@@ -271,7 +283,7 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
                 item {
                     LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(genreCards, key = { it.key }) { card ->
-                            SquareCard(card = card, onClick = { openCard = card }, onPlay = { playHomeCard(card, vm) })
+                            SquareCard(card = card, vm = vm, onClick = { openCard = card }, onPlay = { playHomeCard(card, vm) })
                         }
                     }
                 }
@@ -307,14 +319,14 @@ private fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun QuickCard(card: HomeCard, modifier: Modifier = Modifier, onClick: () -> Unit, onPlay: () -> Unit = {}) {
+private fun QuickCard(card: HomeCard, vm: AppViewModel, modifier: Modifier = Modifier, onClick: () -> Unit, onPlay: () -> Unit = {}) {
     Card(
         modifier = modifier.height(56.dp).clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
         shape = RoundedCornerShape(4.dp)
     ) {
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            HomeArtwork(card = card, size = 56.dp, corner = 0.dp)
+            HomeArtwork(card = card, size = 56.dp, corner = 0.dp, vm = vm)
             Spacer(Modifier.width(8.dp))
             Text(
                 card.title,
@@ -341,10 +353,10 @@ private fun QuickCard(card: HomeCard, modifier: Modifier = Modifier, onClick: ()
 }
 
 @Composable
-private fun SquareCard(card: HomeCard, onClick: () -> Unit, onPlay: () -> Unit) {
+private fun SquareCard(card: HomeCard, vm: AppViewModel, onClick: () -> Unit, onPlay: () -> Unit) {
     Column(Modifier.width(150.dp).clickable(onClick = onClick)) {
         Box {
-            HomeArtwork(card = card, size = 150.dp, corner = 6.dp)
+            HomeArtwork(card = card, size = 150.dp, corner = 6.dp, vm = vm)
             IconButton(
                 onClick = onPlay,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).size(34.dp)
@@ -360,17 +372,14 @@ private fun SquareCard(card: HomeCard, onClick: () -> Unit, onPlay: () -> Unit) 
 }
 
 @Composable
-private fun HomeArtwork(card: HomeCard, size: androidx.compose.ui.unit.Dp, corner: androidx.compose.ui.unit.Dp) {
-    val mod = Modifier.size(size).clip(RoundedCornerShape(corner))
+private fun HomeArtwork(card: HomeCard, size: androidx.compose.ui.unit.Dp, corner: androidx.compose.ui.unit.Dp, vm: AppViewModel) {
+    val shape = if (card.kind == HomeKind.ARTIST) CircleShape else RoundedCornerShape(corner)
+    val mod = Modifier.size(size).clip(shape)
     when {
         card.kind == HomeKind.GENRE -> GenreArtwork(name = card.title, size = size, modifier = mod)
+        card.kind == HomeKind.ARTIST -> ArtistAvatar(name = card.title, vm = vm, size = size)
         !card.artwork.isNullOrBlank() -> {
             AsyncImage(model = artworkForSize(card.artwork, 720), contentDescription = null, contentScale = ContentScale.Crop, modifier = mod)
-        }
-        card.kind == HomeKind.ARTIST -> {
-            Box(mod.background(Brush.linearGradient(listOf(Color(0xFF5B247A), Color(0xFF1BCEDF)))), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.Person, null, tint = Color.White, modifier = Modifier.size(size * 0.45f))
-            }
         }
         card.kind == HomeKind.ALBUM -> {
             Box(mod.background(Brush.linearGradient(listOf(Color(0xFF232526), Color(0xFF414345)))), contentAlignment = Alignment.Center) {
@@ -490,6 +499,11 @@ private fun HomeCardDialog(card: HomeCard, vm: AppViewModel, onDismiss: () -> Un
 @Composable
 fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
     val tracks by vm.library.collectAsState(initial = emptyList())
+    val artistAlbumCatalogs by vm.artistAlbumCatalogs.collectAsState()
+    val artistAlbumCatalogLoading by vm.artistAlbumCatalogLoading.collectAsState()
+    val collectionTracks by vm.collectionTracks.collectAsState()
+    val collectionLoading by vm.collectionLoading.collectAsState()
+    val downloadQueue by vm.downloadQueue.collectAsState()
     val shuffle by PlayerController.shuffle.collectAsState()
     val globalShuffle by PlayerController.globalShuffle.collectAsState()
     val shuffleTint = ModeTint(shuffle)
@@ -497,14 +511,24 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
     val artistTracks = remember(tracks, artistName) {
         tracks.filter { it.artist.equals(artistName, ignoreCase = true) }
     }
+    val artistKey = artistName.trim().lowercase(java.util.Locale.ROOT)
+    val catalog = artistAlbumCatalogs[artistKey]
+    val downloadedTrackIds = remember(tracks) { tracks.mapTo(mutableSetOf()) { it.id } }
+    val downloadingTrackIds = remember(downloadQueue) {
+        downloadQueue.filter { it.state == DownloadState.QUEUED || it.state == DownloadState.DOWNLOADING }
+            .mapTo(mutableSetOf()) { it.trackId }
+    }
     val albums = remember(artistTracks) {
         artistTracks
             .groupBy { it.album?.takeIf { name -> name.isNotBlank() } ?: "Uncategorized" }
             .toList()
             .sortedBy { (name, _) -> name.lowercase() }
     }
-    val artwork = remember(artistTracks) {
-        artistTracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
+    val availableOnlineAlbums = remember(catalog, albums) {
+        ArtistAlbumCatalogPolicy.notDownloaded(
+            catalog?.albums.orEmpty(),
+            albums.mapTo(mutableSetOf()) { it.first }
+        )
     }
     val albumCards = remember(albums) {
         albums.map { (albumName, albumTracks) ->
@@ -519,6 +543,9 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
         }
     }
     var openAlbum by remember { mutableStateOf<HomeCard?>(null) }
+    var selectedOnlineAlbum by remember { mutableStateOf<SearchCollection?>(null) }
+
+    LaunchedEffect(artistName) { vm.loadArtistAlbums(artistName) }
 
     Scaffold(
         topBar = {
@@ -530,24 +557,15 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
                     }
                 },
                 actions = {
+                    SleepTimerStatus()
                     DownloadStatusControl(vm)
+                    AudioOutputPickerButton()
                     OfflineOnlyToggle(vm)
                     TopBarMenu(vm)
                 }
             )
         }
     ) { padding ->
-        if (artistTracks.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                Text(
-                    "No downloaded songs for this artist.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            return@Scaffold
-        }
-
         Box(Modifier.fillMaxSize().padding(padding)) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -556,23 +574,7 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
                 item {
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (!artwork.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = artworkForSize(artwork, 512),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(80.dp).clip(RoundedCornerShape(8.dp))
-                                )
-                            } else {
-                                Box(
-                                    Modifier.size(80.dp).clip(RoundedCornerShape(8.dp)).background(
-                                        Brush.linearGradient(listOf(Color(0xFF5B247A), Color(0xFF1BCEDF)))
-                                    ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Default.Person, null, tint = Color.White, modifier = Modifier.size(36.dp))
-                                }
-                            }
+                            ArtistAvatar(name = artistName, vm = vm, size = 80.dp)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text("Artist", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
@@ -625,6 +627,7 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
                         items(albumCards, key = { it.key }) { card ->
                             SquareCard(
                                 card = card,
+                                vm = vm,
                                 onClick = { openAlbum = card },
                                 onPlay = { vm.playArtistAlbum(artistName, card.title, shuffle) }
                             )
@@ -632,7 +635,79 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
                     }
                 }
 
+                item {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Albums not downloaded",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (artistKey in artistAlbumCatalogLoading) {
+                            CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
+                        } else {
+                            IconButton(onClick = { vm.loadArtistAlbums(artistName, forceRefresh = true) }) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh artist albums")
+                            }
+                        }
+                    }
+                }
+                if (availableOnlineAlbums.isNotEmpty()) {
+                    item {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(availableOnlineAlbums, key = { "online-album:${it.id}" }) { album ->
+                                OnlineArtistAlbumCard(
+                                    album = album,
+                                    onOpen = {
+                                        selectedOnlineAlbum = album
+                                        vm.showCollection(album)
+                                    },
+                                    onDownload = { vm.downloadCollection(album) }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            when {
+                                artistKey in artistAlbumCatalogLoading -> {
+                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text("Looking for more albums…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                catalog != null -> Text(
+                                    "No additional albums found.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                else -> Text(
+                                    "Connect to the internet to find more albums.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
                 item { SectionTitle("Songs") }
+                if (artistTracks.isEmpty()) {
+                    item {
+                        Text(
+                            "No downloaded songs for this artist.",
+                            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 items(artistTracks, key = { it.id }) { track ->
                     Row(
                         Modifier
@@ -661,6 +736,151 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
             openAlbum?.let { selected ->
                 HomeCardDialog(card = selected, vm = vm, onDismiss = { openAlbum = null })
             }
+            selectedOnlineAlbum?.let { selected ->
+                OnlineArtistAlbumDialog(
+                    collection = selected,
+                    tracks = collectionTracks,
+                    loading = collectionLoading,
+                    downloadedTrackIds = downloadedTrackIds,
+                    downloadingTrackIds = downloadingTrackIds,
+                    vm = vm,
+                    onDismiss = {
+                        selectedOnlineAlbum = null
+                        vm.closeCollection()
+                    }
+                )
+            }
         }
     }
+}
+
+@Composable
+private fun OnlineArtistAlbumCard(
+    album: SearchCollection,
+    onOpen: () -> Unit,
+    onDownload: () -> Unit
+) {
+    Card(
+        Modifier.width(150.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column {
+            Box(Modifier.fillMaxWidth().height(150.dp).clickable(onClick = onOpen)) {
+                if (!album.thumbnailUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = album.thumbnailUrl,
+                        contentDescription = "Artwork for ${album.title}",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Album, contentDescription = null, modifier = Modifier.size(56.dp))
+                    }
+                }
+            }
+            Text(
+                album.title,
+                Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                album.subtitle.ifBlank { "Album" },
+                Modifier.padding(horizontal = 8.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onOpen, modifier = Modifier.weight(1f)) { Text("Open") }
+                IconButton(onClick = onDownload) {
+                    Icon(Icons.Default.Download, contentDescription = "Download ${album.title}")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnlineArtistAlbumDialog(
+    collection: SearchCollection,
+    tracks: List<com.openspotify.app.data.model.Track>,
+    loading: Boolean,
+    downloadedTrackIds: Set<String>,
+    downloadingTrackIds: Set<String>,
+    vm: AppViewModel,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(collection.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column {
+                when {
+                    loading && tracks.isEmpty() -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Loading songs…")
+                        }
+                    }
+                    tracks.isEmpty() -> Text("No songs found.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else -> {
+                        Text(
+                            "${tracks.size} songs · ${tracks.count { it.id in downloadedTrackIds }} downloaded",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                            items(tracks, key = { it.id }) { track ->
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(track.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            listOf(track.displayArtist, track.durationText).filter { it.isNotBlank() }.joinToString(" • "),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    when {
+                                        track.id in downloadedTrackIds -> Icon(Icons.Default.CheckCircle, "Downloaded")
+                                        track.id in downloadingTrackIds -> CircularProgressIndicator(
+                                            Modifier.padding(12.dp).size(24.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        else -> IconButton(onClick = { vm.downloadTrack(track) }) {
+                                            Icon(Icons.Default.Download, "Download ${track.displayTitle}")
+                                        }
+                                    }
+                                    IconButton(onClick = { vm.play(track, tracks) }) {
+                                        Icon(Icons.Default.PlayArrow, "Play ${track.displayTitle}")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { vm.downloadCollection(collection) }, enabled = tracks.isNotEmpty() && !loading) {
+                Text("Download all (${tracks.size})")
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { vm.playCollection(collection) }, enabled = tracks.isNotEmpty()) { Text("Play all") }
+                TextButton(onClick = onDismiss) { Text("Close") }
+            }
+        }
+    )
 }

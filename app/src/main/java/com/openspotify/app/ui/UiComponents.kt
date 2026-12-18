@@ -1,5 +1,10 @@
 package com.openspotify.app.ui
 
+import android.content.Context
+import android.content.Intent
+import android.media.MediaRouter2
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -21,14 +26,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -50,6 +59,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -62,6 +74,50 @@ import com.openspotify.app.player.PlayerController
 import java.io.File
 import kotlin.math.absoluteValue
 import kotlin.math.min
+
+@Composable
+fun AudioOutputPickerButton() {
+    val context = LocalContext.current
+    IconButton(onClick = { openAudioOutputPicker(context) }) {
+        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Choose audio output")
+    }
+}
+
+@Composable
+fun ArtistAvatar(name: String, vm: AppViewModel, size: Dp, modifier: Modifier = Modifier) {
+    val artistArtworks by vm.artistArtworks.collectAsState()
+    LaunchedEffect(name) { vm.preloadArtistArtwork(name) }
+    val imageUrl = artistArtworks[name.trim().lowercase()]
+    Box(
+        modifier.size(size).clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer),
+        contentAlignment = Alignment.Center
+    ) {
+        if (!imageUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = if (imageUrl.startsWith("/")) File(imageUrl) else imageUrl,
+                contentDescription = "Artist image for $name",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                Icons.Default.Person,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(size * 0.48f)
+            )
+        }
+    }
+}
+
+private fun openAudioOutputPicker(context: Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+        MediaRouter2.getInstance(context).showSystemOutputSwitcher()
+    ) {
+        return
+    }
+    context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+}
 
 fun formatTime(ms: Long): String {
     if (ms <= 0) return "0:00"
@@ -89,6 +145,41 @@ fun SectionHeading(title: String, action: (@Composable () -> Unit)? = null) {
     ) {
         Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
         action?.invoke()
+    }
+}
+
+@Composable
+fun SleepTimerStatus() {
+    val remaining by PlayerController.sleepRemainingSeconds.collectAsState()
+    if (remaining <= 0) return
+
+    val minutes = remaining / 60
+    val seconds = (remaining % 60).toString().padStart(2, '0')
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = RoundedCornerShape(50),
+        modifier = Modifier.padding(horizontal = 4.dp)
+            .semantics {
+                contentDescription = "Sleep timer, $minutes minutes $seconds seconds remaining"
+            }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.Timer,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                "$minutes:$seconds",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+        }
     }
 }
 

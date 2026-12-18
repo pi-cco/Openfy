@@ -8,6 +8,10 @@ import android.net.NetworkCapabilities
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.openspotify.app.OpenSpotifyApp
+import com.openspotify.app.data.artist.ArtistAlbumCatalogPolicy
+import com.openspotify.app.data.artist.ArtistAlbumCatalogSnapshot
+import com.openspotify.app.data.artist.ArtistAlbumCatalogStore
+import com.openspotify.app.data.artist.ArtistArtworkRepository
 import com.openspotify.app.data.db.DownloadedTrackEntity
 import com.openspotify.app.data.db.FavoriteTrackEntity
 import com.openspotify.app.data.db.PlaylistEntity
@@ -23,6 +27,7 @@ import com.openspotify.app.data.model.DownloadNetworkMode
 import com.openspotify.app.data.model.DownloadQuality
 import com.openspotify.app.data.model.DownloadQueueItem
 import com.openspotify.app.data.model.DuplicateChoice
+import com.openspotify.app.data.model.CollectionKind
 import com.openspotify.app.data.model.LyricLine
 import com.openspotify.app.data.model.RecommendationScope
 import com.openspotify.app.data.model.SearchCollection
@@ -31,13 +36,19 @@ import com.openspotify.app.data.model.StreamingQuality
 import com.openspotify.app.data.model.Track
 import com.openspotify.app.data.search.InnertubeSearchProvider
 import com.openspotify.app.data.search.SearchProvider
+import com.openspotify.app.player.PlaybackModePolicy
 import com.openspotify.app.player.PlayerController
+import com.openspotify.app.player.PlaybackRequestGate
+import com.openspotify.app.player.OnlineCollectionPlaybackPolicy
+import com.openspotify.app.player.StreamPreloadPolicy
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -45,6 +56,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -74,9 +86,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val favoriteDao = db.favoriteTrackDao()
     private val playlistDao = db.playlistDao()
     private val searchProvider: SearchProvider = InnertubeSearchProvider()
+    private val artistArtworkRepository = ArtistArtworkRepository(app.filesDir, searchProvider)
+    private val artistAlbumCatalogStore = ArtistAlbumCatalogStore(
+        app.getSharedPreferences("artist_album_catalog", Context.MODE_PRIVATE)
+    )
     private val downloads = DownloadManager(app.applicationContext)
     private val metadata = MetadataEnricher()
     private val lyricsRepo = LyricsRepository()
+    private val playbackRequestGate = PlaybackRequestGate()
+    private var playRequestJob: Job? = null
+    private val streamPreloadQueue = Channel<Track>(capacity = 12)
+    private val scheduledStreamPreloads = mutableSetOf<String>()
+    private var activeOnlineCollectionTracks: List<Track> = emptyList()
+    private val artistArtworkRequests = mutableSetOf<String>()
+    private val artistAlbumCatalogRequests = mutableSetOf<String>()
+    private val knownArtistArtworkNames = mutableSetOf<String>()
 
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query
@@ -96,12 +120,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val openCollection: StateFlow<SearchCollection?> = _openCollection
     private val _collectionTracks = MutableStateFlow<List<Track>>(emptyList())
     val collectionTracks: StateFlow<List<Track>> = _collectionTracks
+    private val _collectionLoading = MutableStateFlow(false)
+    val collectionLoading: StateFlow<Boolean> = _collectionLoading
     private val _duplicatePrompt = MutableStateFlow<DuplicatePrompt?>(null)
     val duplicatePrompt: StateFlow<DuplicatePrompt?> = _duplicatePrompt
     private val _lyrics = MutableStateFlow(LyricsUiState())
     val lyrics: StateFlow<LyricsUiState> = _lyrics
     private val _playerArtwork = MutableStateFlow<String?>(null)
     val playerArtwork: StateFlow<String?> = _playerArtwork
+    private val _artistArtworks = MutableStateFlow<Map<String, String>>(emptyMap())
+    val artistArtworks: StateFlow<Map<String, String>> = _artistArtworks
+    private val _artistAlbumCatalogs = MutableStateFlow<Map<String, ArtistAlbumCatalogSnapshot>>(emptyMap())
+    val artistAlbumCatalogs: StateFlow<Map<String, ArtistAlbumCatalogSnapshot>> = _artistAlbumCatalogs
+    private val _artistAlbumCatalogLoading = MutableStateFlow<Set<String>>(emptySet())
+    val artistAlbumCatalogLoading: StateFlow<Set<String>> = _artistAlbumCatalogLoading
     private val _selectedLibrary = MutableStateFlow<Set<String>>(emptySet())
     val selectedLibrary: StateFlow<Set<String>> = _selectedLibrary
     private val _searchFocusRequests = MutableStateFlow(0)
@@ -161,6 +193,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private var searchJob: Job? = null
     private var autoSearchJob: Job? = null
+    private var collectionLoadJob: Job? = null
     private var lastAutoSearchedQuery = ""
     private val searchCache = LinkedHashMap<String, Pair<Long, List<SearchItem>>>()
 
@@ -199,6 +232,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        viewModelScope.launch {
+            library.collect { tracks ->
+                tracks.asSequence()
+                    .map { it.artist.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinctBy { it.lowercase() }
+                    .filter { knownArtistArtworkNames.add(it.lowercase()) }
+                    .forEach(::preloadArtistArtwork)
+            }
+        }
+        repeat(2) {
+            viewModelScope.launch {
+                for (track in streamPreloadQueue) {
+                    try {
+                        if (StreamPreloadPolicy.shouldPreload(
+                                dataSaverActive = isDataSaverActive(),
+                                offlineOnly = _offlineOnly.value,
+                                downloaded = false
+                            )
+                        ) {
+                            downloads.prefetchStream(track)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        android.util.Log.w("OpenfyPreload", "Could not prefetch stream for ${track.id}", e)
+                    } finally {
+                        scheduledStreamPreloads.remove(track.id)
+                    }
+                }
+            }
+        }
         PlayerController.onTrackPlayed = { track ->
             viewModelScope.launch(Dispatchers.IO) { dao.markPlayed(track.id) }
             val session = radioSession
@@ -216,6 +281,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         PlayerController.onNextRequested = { track -> viewModelScope.launch { playSmartNext(track) } }
+        PlayerController.onResumeRequested = { track ->
+            viewModelScope.launch {
+                val uri = resolveTrackUri(track)
+                if (uri == null) {
+                    _messageIsError.value = true
+                    _message.value = "Could not resume this song. Check your connection or download it."
+                } else {
+                    PlayerController.playTracks(listOf(track), mapOf(track.id to uri))
+                }
+            }
+        }
     }
 
     // ---------------- Settings / search state ----------------
@@ -226,6 +302,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setOfflineOnly(enabled: Boolean) {
         _offlineOnly.value = enabled
         prefs.edit().putBoolean(KEY_OFFLINE_ONLY, enabled).apply()
+        if (!enabled) {
+            viewModelScope.launch {
+                dao.allOnce().map { it.artist }.distinct().forEach(::preloadArtistArtwork)
+            }
+        }
         if (enabled) {
             searchJob?.cancel()
             autoSearchJob?.cancel()
@@ -270,6 +351,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             DataSaverMode.MOBILE_DATA -> onMobile
             DataSaverMode.WIFI_ONLY -> onWifi
             DataSaverMode.OFF -> false
+        }
+    }
+
+    fun preloadTrack(track: Track) {
+        if (!StreamPreloadPolicy.shouldPreload(
+                dataSaverActive = isDataSaverActive(),
+                offlineOnly = _offlineOnly.value,
+                downloaded = !track.localPath.isNullOrBlank()
+            )
+        ) return
+        if (!scheduledStreamPreloads.add(track.id)) return
+        if (streamPreloadQueue.trySend(track).isFailure) {
+            scheduledStreamPreloads.remove(track.id)
         }
     }
 
@@ -381,36 +475,48 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------- Playback ----------------
 
-    fun play(track: Track) {
+    fun play(track: Track, collectionTracks: List<Track> = emptyList()) {
+        val request = playbackRequestGate.begin()
+        playRequestJob?.cancel()
         if (_offlineOnly.value && track.localPath.isNullOrBlank()) {
             _messageIsError.value = true
             _message.value = "Offline only is on. Play downloaded songs only."
             return
         }
-        viewModelScope.launch {
+        playRequestJob = viewModelScope.launch {
             try {
-                val local = withContext(Dispatchers.IO) { dao.find(track.id) }
-                val path = local?.localPath?.takeIf { File(it).exists() }
+                val path = track.localPath?.takeIf { File(it).exists() }
+                    ?: withContext(Dispatchers.IO) {
+                        dao.find(track.id)?.localPath?.takeIf { File(it).exists() }
+                    }
                 if (path != null) {
-                    PlayerController.playTracks(listOf(track), mapOf(track.id to path))
-                    return@launch
-                }
-                localOrCache(track).takeIf { it.isNotBlank() }?.let {
-                    PlayerController.playTracks(listOf(track), mapOf(track.id to it))
+                    playbackRequestGate.runIfLatest(request) {
+                        activeOnlineCollectionTracks = collectionTracks
+                        PlayerController.setOnlineCollectionPlayback(collectionTracks.isNotEmpty())
+                        PlayerController.playTracks(listOf(track), mapOf(track.id to path))
+                    }
                     return@launch
                 }
                 if (_offlineOnly.value) {
-                    _messageIsError.value = true
-                    _message.value = "This song is not downloaded."
+                    playbackRequestGate.runIfLatest(request) {
+                        _messageIsError.value = true
+                        _message.value = "This song is not downloaded."
+                    }
                     return@launch
                 }
                 val resolved = withContext(Dispatchers.IO) { downloads.resolveStream(track) }
-                PlayerController.playTracks(listOf(track), mapOf(track.id to resolved.url))
+                playbackRequestGate.runIfLatest(request) {
+                    activeOnlineCollectionTracks = collectionTracks
+                    PlayerController.setOnlineCollectionPlayback(collectionTracks.isNotEmpty())
+                    PlayerController.playTracks(listOf(track), mapOf(track.id to resolved.url))
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _messageIsError.value = true
-                _message.value = e.message ?: "Could not play track"
+                playbackRequestGate.runIfLatest(request) {
+                    _messageIsError.value = true
+                    _message.value = e.message ?: "Could not play track"
+                }
             }
         }
     }
@@ -440,23 +546,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         resetGlobalShuffle()
         viewModelScope.launch {
             val locals = withContext(Dispatchers.IO) { dao.allOnce().associateBy { it.id } }
-            val paths = mutableMapOf<String, String>()
-            for (track in source) {
-                val path = locals[track.id]?.localPath?.takeIf { File(it).exists() }
-                if (path != null) paths[track.id] = path
+            val localUris = locals.mapNotNull { (id, track) ->
+                track.localPath.takeIf { File(it).exists() }?.let { id to it }
+            }.toMap()
+            val paths = PlaybackModePolicy.resolveUris(
+                tracks = source,
+                localUris = localUris,
+                offlineOnly = _offlineOnly.value
+            ) { track ->
+                withContext(Dispatchers.IO) { downloads.resolveStream(track).url }
             }
-            if (paths.isNotEmpty()) {
-                PlayerController.playTracks(source, paths, start)
-                return@launch
-            }
-            if (_offlineOnly.value) {
+            if (paths == null) {
                 _messageIsError.value = true
                 _message.value = "These songs are not downloaded."
                 return@launch
             }
-            val first = source[start]
-            val resolved = withContext(Dispatchers.IO) { downloads.resolveStream(first) }
-            PlayerController.playTracks(listOf(first), mapOf(first.id to resolved.url))
+            activeOnlineCollectionTracks = emptyList()
+            PlayerController.setOnlineCollectionPlayback(false)
+            PlayerController.playTracks(source, paths, start)
         }
     }
 
@@ -540,23 +647,99 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun showCollection(collection: SearchCollection) {
+        collectionLoadJob?.cancel()
         _openCollection.value = collection
-        viewModelScope.launch {
+        _collectionTracks.value = emptyList()
+        _collectionLoading.value = true
+        collectionLoadJob = viewModelScope.launch {
             try {
-                _collectionTracks.value = withContext(Dispatchers.IO) { searchProvider.collectionTracks(collection) }
+                val tracks = withContext(Dispatchers.IO) { searchProvider.collectionTracks(collection) }
+                if (_openCollection.value?.id == collection.id) _collectionTracks.value = tracks
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _messageIsError.value = true
                 _message.value = e.message ?: "Could not load collection"
+            } finally {
+                if (_openCollection.value?.id == collection.id) _collectionLoading.value = false
             }
         }
     }
 
     fun dismissCollection() {
+        collectionLoadJob?.cancel()
+        collectionLoadJob = null
         _openCollection.value = null
         _collectionTracks.value = emptyList()
+        _collectionLoading.value = false
     }
 
     fun closeCollection() = dismissCollection()
+
+    fun loadArtistAlbums(artistName: String, forceRefresh: Boolean = false) {
+        val key = artistName.trim().lowercase(Locale.ROOT)
+        if (key.isBlank() || !artistAlbumCatalogRequests.add(key)) return
+
+        viewModelScope.launch {
+            _artistAlbumCatalogLoading.value = _artistAlbumCatalogLoading.value + key
+            try {
+                val cached = withContext(Dispatchers.IO) { artistAlbumCatalogStore.load(artistName) }
+                if (cached != null) {
+                    _artistAlbumCatalogs.value = _artistAlbumCatalogs.value + (key to cached)
+                }
+                if (_offlineOnly.value || !artistAlbumCatalogStore.shouldRefresh(cached, System.currentTimeMillis(), forceRefresh)) {
+                    return@launch
+                }
+
+                val albums = withContext(Dispatchers.IO) {
+                    searchProvider.artistAlbums(artistName, limit = 500)
+                }
+                if (albums.isEmpty()) {
+                    android.util.Log.w("OpenfyArtistAlbums", "No usable albums found for $artistName; keeping cached catalog")
+                    return@launch
+                }
+                val snapshot = ArtistAlbumCatalogSnapshot(System.currentTimeMillis(), albums)
+                withContext(Dispatchers.IO) { artistAlbumCatalogStore.save(artistName, snapshot) }
+                _artistAlbumCatalogs.value = _artistAlbumCatalogs.value + (key to snapshot)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("OpenfyArtistAlbums", "Could not refresh albums for $artistName", e)
+            } finally {
+                artistAlbumCatalogRequests.remove(key)
+                _artistAlbumCatalogLoading.value = _artistAlbumCatalogLoading.value - key
+            }
+        }
+    }
+
+    fun preloadArtistArtwork(artistName: String) {
+        val key = artistName.trim().lowercase()
+        if (key.isBlank() || _artistArtworks.value.containsKey(key) || !artistArtworkRequests.add(key)) return
+
+        viewModelScope.launch {
+            try {
+                val cachedImage = withContext(Dispatchers.IO) {
+                    artistArtworkRepository.cachedArtwork(artistName)
+                }
+                if (!cachedImage.isNullOrBlank()) {
+                    _artistArtworks.value = _artistArtworks.value + (key to cachedImage)
+                    return@launch
+                }
+                if (_offlineOnly.value) return@launch
+
+                val artistImage = artistArtworkRepository.fetchAndCache(artistName)
+                if (!artistImage.isNullOrBlank()) {
+                    _artistArtworks.value = _artistArtworks.value + (key to artistImage)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("OpenfyArtistArtwork", "Could not load artist image for $artistName", e)
+            } finally {
+                artistArtworkRequests.remove(key)
+            }
+        }
+    }
 
     fun playFavorites(shuffle: Boolean = false) {
         viewModelScope.launch {
@@ -652,6 +835,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (current != null) {
                 playlistTracks.filter { tracks -> tracks.any { it.id == current.id } }
                     .forEach { containers += it }
+                if (activeOnlineCollectionTracks.any { it.id == current.id }) {
+                    containers += activeOnlineCollectionTracks
+                }
                 val genre = current.genre?.takeIf { it.isNotBlank() }
                 if (genre != null) {
                     val sameGenre = libraryTracks.filter { track -> track.genre?.equals(genre, ignoreCase = true) == true }
@@ -826,6 +1012,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             playGlobalShuffle(current, restart = false, insertNext = true, playInserted = true)
             return
         }
+        val onlineNext = OnlineCollectionPlaybackPolicy.nextSequentialTrack(
+            tracks = activeOnlineCollectionTracks,
+            currentTrackId = current.id,
+            repeatEnabled = PlayerController.repeat.value
+        )
+        if (onlineNext != null) {
+            val uri = resolveTrackUri(onlineNext)
+            if (uri != null) {
+                PlayerController.playNext(onlineNext, uri)
+                return
+            }
+        }
         val recent = recentlyAvoided()
         val locals = withContext(Dispatchers.IO) { dao.allOnce() }
         val playlists = withContext(Dispatchers.IO) { playlistDao.playlistsOnce() }
@@ -970,6 +1168,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (toDownload.isNotEmpty()) {
             DownloadQueueManager.enqueue(getApplication(), toDownload)
+            toDownload.map { it.displayArtist.trim() }
+                .filter { it.isNotBlank() }
+                .distinctBy { it.lowercase(Locale.ROOT) }
+                .forEach(::loadArtistAlbums)
             _messageIsError.value = false
             _message.value = "Downloading ${toDownload.size} song${if (toDownload.size == 1) "" else "s"} from $label" +
                 if (skipped > 0) " ($skipped skipped)" else ""
@@ -1133,14 +1335,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 onFailure = { LyricsUiState(message = it.message ?: "No lyrics found") }
             )
         }
-    }
-
-    private suspend fun localOrCache(track: Track): String {
-        val local = track.localPath?.takeIf { File(it).exists() }
-            ?: withContext(Dispatchers.IO) { dao.find(track.id)?.localPath?.takeIf { File(it).exists() } }
-        if (local != null) return local
-        if (_offlineOnly.value) return ""
-        return runCatching { downloads.streamCache(track) }.getOrDefault("")
     }
 
     private fun newEntity(

@@ -8,43 +8,81 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class PlaybackService : MediaLibraryService() {
     private var mediaSession: MediaLibrarySession? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var fadeJob: Job? = null
+    private var fadeInStartPositionMs: Long? = null
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
         createChannel()
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent("Mozilla/5.0 (Android) Openfy/1.0")
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(30_000)
-            .setDefaultRequestProperties(
-                mapOf(
-                    "Referer" to "https://www.youtube.com/",
-                    "Accept" to "*/*"
-                )
-            )
-        val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
         val audioAttributes = AudioAttributes.Builder()
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .setUsage(C.USAGE_MEDIA)
             .build()
         val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(this).setDataSourceFactory(PlaybackCache.dataSourceFactory(this))
+            )
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
+        player.addListener(object : androidx.media3.common.Player.Listener {
+            override fun onMediaItemTransition(
+                mediaItem: androidx.media3.common.MediaItem?,
+                reason: Int
+            ) {
+                fadeInStartPositionMs = player.currentPosition
+            }
+        })
         mediaSession = MediaLibrarySession.Builder(this, player, object : MediaLibrarySession.Callback {}).build()
+        fadeJob = serviceScope.launch {
+            val preferences = getSharedPreferences("player_prefs", Context.MODE_PRIVATE)
+            while (true) {
+                val fadeMs = preferences.getInt(
+                    PlaybackSettings.KEY_CROSSFADE_SECONDS,
+                    PlaybackSettings.DEFAULT_CROSSFADE_SECONDS
+                ).coerceIn(0, PlaybackSettings.MAX_CROSSFADE_SECONDS) * 1000L
+                if (fadeMs == 0L) {
+                    player.volume = 1f
+                    fadeInStartPositionMs = null
+                } else if (player.playbackState != androidx.media3.common.Player.STATE_IDLE) {
+                    val positionMs = player.currentPosition.coerceAtLeast(0)
+                    val durationMs = player.duration
+                    val canFadeOut = player.hasNextMediaItem() ||
+                        player.repeatMode != androidx.media3.common.Player.REPEAT_MODE_OFF
+                    val fadeOutGain = TrackFade.fadeOutGain(
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        fadeMs = fadeMs,
+                        hasNextTrack = canFadeOut
+                    )
+                    val fadeStart = fadeInStartPositionMs
+                    val fadeInGain = if (fadeStart != null) {
+                        TrackFade.fadeInGain(positionMs, fadeStart, fadeMs)
+                    } else {
+                        1f
+                    }
+                    player.volume = minOf(fadeOutGain, fadeInGain)
+                    if (fadeInGain >= 1f) fadeInStartPositionMs = null
+                }
+                delay(50)
+            }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = mediaSession
@@ -58,6 +96,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        fadeJob?.cancel()
+        serviceScope.coroutineContext[Job]?.cancel()
         mediaSession?.run {
             player.release()
             release()

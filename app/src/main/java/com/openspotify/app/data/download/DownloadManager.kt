@@ -15,16 +15,27 @@ import com.openspotify.app.data.metadata.MetadataEnricher
 import com.openspotify.app.data.model.DownloadQuality
 import com.openspotify.app.data.model.Track
 import com.openspotify.app.data.search.YouTubeAudioResolver
+import com.openspotify.app.player.PlaybackCache
+import com.openspotify.app.player.StreamPreloadPolicy
 import com.openspotify.app.util.FileNames
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class DownloadManager(private val context: Context) {
-    data class ResolvedAudio(val url: String, val extension: String, val headers: Map<String, String> = emptyMap())
+    data class ResolvedAudio(
+        val url: String,
+        val extension: String,
+        val headers: Map<String, String> = emptyMap(),
+        val bitrateKbps: Int? = null
+    )
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -43,6 +54,7 @@ class DownloadManager(private val context: Context) {
     private val streamUrlCache = object : LinkedHashMap<String, Pair<Long, ResolvedAudio>>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, ResolvedAudio>>?): Boolean = size > 48
     }
+    private val streamResolveLocks = ConcurrentHashMap<String, Mutex>()
 
     private fun currentQuality(): DownloadQuality = runCatching {
         DownloadQuality.valueOf(
@@ -95,17 +107,12 @@ class DownloadManager(private val context: Context) {
         entity
     }
 
-    suspend fun streamCache(track: Track): String = withContext(Dispatchers.IO) {
-        cleanTemp()
-        val stem = "stream_${track.id}"
-        val cached = listOf("mp3", "m4a", "webm", "ogg")
-            .map { File(context.cacheDir, "$stem.$it") }
-            .firstOrNull { it.exists() && it.length() > 0 }
-        if (cached != null) return@withContext cached.absolutePath
-        obtainAudio(track, context.cacheDir, stem).absolutePath
+    suspend fun resolveStream(track: Track): ResolvedAudio = withContext(Dispatchers.IO) {
+        val lock = streamResolveLocks.computeIfAbsent(track.id) { Mutex() }
+        lock.withLock { resolveStreamUnserialized(track) }
     }
 
-    suspend fun resolveStream(track: Track): ResolvedAudio = withContext(Dispatchers.IO) {
+    private suspend fun resolveStreamUnserialized(track: Track): ResolvedAudio = withContext(Dispatchers.IO) {
         val local = dao.find(track.id)?.localPath?.let { File(it) }?.takeIf { it.exists() }
         if (local != null) return@withContext ResolvedAudio(local.absolutePath, local.extension.ifBlank { "m4a" })
 
@@ -122,10 +129,16 @@ class DownloadManager(private val context: Context) {
         try {
             val source = track.sourceUrl ?: throw IllegalStateException("missing source URL")
             val maxKbps = currentStreamingMaxKbps()
-            val url = audioResolver.resolve(source, maxKbps)
-            val resolved = ResolvedAudio(url, extensionFromUrl(url, "m4a"))
+            val stream = audioResolver.resolveStream(source, maxKbps)
+            val resolved = ResolvedAudio(
+                stream.url,
+                extensionFromUrl(stream.url, "m4a"),
+                bitrateKbps = stream.bitrateKbps
+            )
             rememberResolved(track.id, resolved)
             return@withContext resolved
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             failures += "Direct: ${message(e)}"
         }
@@ -137,6 +150,8 @@ class DownloadManager(private val context: Context) {
             val resolved = ResolvedAudio(audio.url, audio.extension.ifBlank { "m4a" })
             rememberResolved(track.id, resolved)
             return@withContext resolved
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             failures += "Invidious: ${message(e)}"
         }
@@ -147,11 +162,29 @@ class DownloadManager(private val context: Context) {
             val resolved = ResolvedAudio(result.url, result.extension.ifBlank { "mp3" })
             rememberResolved(track.id, resolved)
             return@withContext resolved
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             failures += "Providers: ${message(e)}"
         }
 
         throw IllegalStateException(failures.joinToString("; "))
+    }
+
+    suspend fun prefetchStream(track: Track) = withContext(Dispatchers.IO) {
+        val local = dao.find(track.id)?.localPath
+            ?.takeIf { it.isNotBlank() }
+            ?.let(::File)
+            ?.takeIf { it.exists() }
+        if (local != null) return@withContext
+        val audio = resolveStream(track)
+        if (!audio.url.startsWith("http")) return@withContext
+        val bitrateKbps = audio.bitrateKbps ?: currentStreamingMaxKbps() ?: 96
+        PlaybackCache.prefetch(
+            context.applicationContext,
+            audio.url,
+            StreamPreloadPolicy.bytesForFiveSeconds(bitrateKbps)
+        )
     }
 
     private fun rememberResolved(trackId: String, audio: ResolvedAudio) {
@@ -287,14 +320,6 @@ class DownloadManager(private val context: Context) {
     }
 
     private fun message(e: Exception): String = e.message?.take(180) ?: e::class.java.simpleName
-
-    private fun cleanTemp(maxAgeMs: Long = 24 * 60 * 60 * 1000) {
-        val now = System.currentTimeMillis()
-        context.cacheDir.listFiles { f ->
-            (f.name.startsWith("stream_") || f.name.startsWith(".stream_")) &&
-                now - f.lastModified() > maxAgeMs
-        }?.forEach { it.delete() }
-    }
 
     private companion object {
         const val KEY_DOWNLOAD_QUALITY = "download_quality"
