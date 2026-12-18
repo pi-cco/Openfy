@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -132,18 +133,10 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
                     }
                 },
                 actions = {
+                    SleepTimerStatus()
                     DownloadStatusControl(vm)
+                    AudioOutputPickerButton()
                     OfflineOnlyToggle(vm)
-                    if (current != null) {
-                        val isFavorite = current.id in favoriteIds
-                        IconButton(onClick = { vm.toggleFavorite(current) }) {
-                            Icon(
-                                if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                contentDescription = if (isFavorite) "Remove favorite" else "Add favorite",
-                                tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
                     IconButton(onClick = { menuExpanded = true }) {
                         Icon(Icons.Default.MoreVert, "More options")
                     }
@@ -201,7 +194,7 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
             Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 16.dp)
+                .padding(horizontal = 8.dp)
                 .verticalScroll(rememberScrollState())
         ) {
             if (current != null) {
@@ -220,9 +213,23 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
                     Spacer(Modifier.height(220.dp))
                 }
                 Spacer(Modifier.height(16.dp))
-                Column(Modifier.fillMaxWidth()) {
-                    Text(current.displayTitle, style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(current.displayArtist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(current.displayTitle, style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(current.displayArtist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    val isFavorite = current.id in favoriteIds
+                    IconButton(
+                        onClick = { vm.toggleFavorite(current) },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = if (isFavorite) "Remove favorite" else "Add favorite",
+                            tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
                 }
             } else {
                 Spacer(Modifier.height(36.dp))
@@ -246,10 +253,11 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
             val shuffleTint = ModeTint(shuffle)
             val globalTint = ModeTint(globalShuffle)
             val repeatTint = ModeTint(repeat)
+            val sleepTint = if (sleep > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 IconButton(
                     onClick = { PlayerController.toggleShuffle() },
@@ -263,21 +271,41 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
                 ) {
                     GlobalShuffleIcon(tint = globalTint)
                 }
-                IconButton(onClick = { PlayerController.previous() }) { Icon(Icons.Default.SkipPrevious, "Previous") }
-                IconButton(onClick = { PlayerController.playPause() }) {
+                IconButton(onClick = { PlayerController.previous() }) {
+                    Icon(Icons.Default.SkipPrevious, "Previous")
+                }
+                IconButton(
+                    onClick = { PlayerController.playPause() },
+                    modifier = Modifier.size(56.dp).background(
+                        MaterialTheme.colorScheme.primaryContainer,
+                        CircleShape
+                    )
+                ) {
                     Icon(
                         if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                         "Play or pause",
-                        modifier = Modifier.size(40.dp),
-                        tint = MaterialTheme.colorScheme.primary
+                        modifier = Modifier.size(42.dp),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
-                IconButton(onClick = { PlayerController.next() }) { Icon(Icons.Default.SkipNext, "Next") }
+                IconButton(onClick = { PlayerController.next() }) {
+                    Icon(Icons.Default.SkipNext, "Next")
+                }
                 IconButton(
                     onClick = { PlayerController.toggleRepeat() },
                     modifier = Modifier.background(ModeBackground(repeat), CircleShape)
                 ) {
                     Icon(Icons.Default.Repeat, "Loop playlist", tint = repeatTint)
+                }
+                IconButton(
+                    onClick = { showSleep = true },
+                    modifier = Modifier.background(ModeBackground(sleep > 0), CircleShape)
+                ) {
+                    Icon(
+                        Icons.Default.Timer,
+                        contentDescription = if (sleep > 0) "Sleep timer active" else "Set sleep timer",
+                        tint = sleepTint
+                    )
                 }
             }
 
@@ -443,7 +471,6 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
         )
     }
 }
-
 
 private data class QueueEntry(val track: Track, val index: Int)
 

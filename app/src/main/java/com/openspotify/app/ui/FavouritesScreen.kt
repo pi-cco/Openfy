@@ -91,7 +91,9 @@ fun FavouritesScreen(vm: AppViewModel, initialPlaylistId: String? = null) {
                     }
                 },
                 actions = {
+                    SleepTimerStatus()
                     DownloadStatusControl(vm)
+                    AudioOutputPickerButton()
                     OfflineOnlyToggle(vm)
                     TopBarMenu(vm) { close ->
                         if (openPlaylist != null) {

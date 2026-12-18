@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.openspotify.app.data.download.DownloadQueueManager
+import com.openspotify.app.data.model.DownloadProgressSummary
 import com.openspotify.app.data.model.DownloadState
 
 /** Compact download status for the top bar, placed immediately left of the cloud toggle. */
@@ -37,16 +38,7 @@ fun DownloadStatusControl(vm: AppViewModel, modifier: Modifier = Modifier) {
     val active = queue.filter {
         it.state == DownloadState.QUEUED || it.state == DownloadState.DOWNLOADING || DownloadQueueManager.isRetryPending(it.id)
     }
-    val done = queue.count { it.state == DownloadState.DONE }
-    val total = queue.size.coerceAtLeast(1)
-    val overallProgress = queue.sumOf { item ->
-        when {
-            item.state == DownloadState.DONE -> 100L
-            item.totalBytes > 0 -> ((item.bytesDownloaded * 100) / item.totalBytes).coerceIn(0, 100)
-            item.state == DownloadState.DOWNLOADING -> 2L
-            else -> 0L
-        }
-    }.toFloat() / (total * 100f)
+    val summary = DownloadProgressSummary.from(queue)
 
     var showDialog by remember { mutableStateOf(false) }
     val transition = rememberInfiniteTransition(label = "dlhero")
@@ -62,45 +54,45 @@ fun DownloadStatusControl(vm: AppViewModel, modifier: Modifier = Modifier) {
         tonalElevation = 2.dp,
         modifier = modifier.clickable { showDialog = true }
     ) {
-        Row(
+        Column(
             Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Box(contentAlignment = Alignment.TopEnd) {
-                Icon(
-                    Icons.Default.Download,
-                    contentDescription = "Downloads",
-                    tint = if (active.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp).offset { IntOffset(0, if (active.isNotEmpty()) offsetY.toInt() else 0) }
-                )
-                if (active.isNotEmpty()) {
-                    Box(
-                        Modifier
-                            .offset(x = 7.dp, y = (-6).dp)
-                            .sizeIn(minWidth = 16.dp, minHeight = 16.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary)
-                            .padding(horizontal = 3.dp, vertical = 1.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("${active.size}", style = MaterialTheme.typography.labelSmall, color = Color.Black)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(contentAlignment = Alignment.TopEnd) {
+                    Icon(
+                        Icons.Default.Download,
+                        contentDescription = "Downloads",
+                        tint = if (active.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp).offset { IntOffset(0, if (active.isNotEmpty()) offsetY.toInt() else 0) }
+                    )
+                    if (active.isNotEmpty()) {
+                        Box(
+                            Modifier
+                                .offset(x = 7.dp, y = (-6).dp)
+                                .sizeIn(minWidth = 16.dp, minHeight = 16.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                                .padding(horizontal = 3.dp, vertical = 1.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("${active.size}", style = MaterialTheme.typography.labelSmall, color = Color.Black)
+                        }
                     }
                 }
-            }
-            Spacer(Modifier.width(6.dp))
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                LinearProgressIndicator(
-                    progress = { overallProgress.coerceIn(0f, 1f) },
-                    modifier = Modifier.width(40.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
-                    trackColor = MaterialTheme.colorScheme.surface
-                )
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.width(6.dp))
                 Text(
-                    "$done/$total",
+                    "${summary.completed}/${summary.total}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Spacer(Modifier.height(4.dp))
+            LinearProgressIndicator(
+                progress = { summary.progress },
+                modifier = Modifier.width(64.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                trackColor = MaterialTheme.colorScheme.surface
+            )
         }
     }
 
@@ -111,19 +103,19 @@ fun DownloadStatusControl(vm: AppViewModel, modifier: Modifier = Modifier) {
             text = {
                 Column {
                     LinearProgressIndicator(
-                        progress = { overallProgress.coerceIn(0f, 1f) },
+                        progress = { summary.progress },
                         modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
                     )
                     Spacer(Modifier.height(6.dp))
                     val speed = active.sumOf { it.bytesPerSecond }
                     Text(
-                        if (speed > 0) "$done/$total done • ${formatBytesPerSec(speed)}" else "$done/$total done",
+                        if (speed > 0) "${summary.completed}/${summary.total} done • ${formatBytesPerSec(speed)}" else "${summary.completed}/${summary.total} done",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(10.dp))
                     LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                        items(queue, key = { it.id }) { item ->
+                        items(queue.filterNot { it.state == DownloadState.DONE }, key = { it.id }) { item ->
                             val pct = if (item.totalBytes > 0) ((item.bytesDownloaded.toFloat() / item.totalBytes.toFloat())).coerceIn(0f, 1f) else null
                             Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
