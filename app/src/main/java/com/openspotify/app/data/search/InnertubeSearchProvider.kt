@@ -1,11 +1,13 @@
 package com.openspotify.app.data.search
 
 import android.util.Log
+import com.openspotify.app.data.artist.ArtistAlbumCatalogPolicy
 import com.openspotify.app.data.model.CollectionKind
 import com.openspotify.app.data.model.SearchCollection
 import com.openspotify.app.data.model.SearchItem
 import com.openspotify.app.data.model.SearchItemKind
 import com.openspotify.app.data.model.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -33,13 +35,18 @@ class InnertubeSearchProvider : SearchProvider {
     private val fallback = YouTubeSearchProvider()
 
     override suspend fun searchItems(query: String, limit: Int): List<SearchItem> = withContext(Dispatchers.IO) {
-        fun raw(label: String, block: () -> List<JSONObject>): List<JSONObject> =
-            runCatching(block).onFailure { Log.w("InnertubeSearch", "$label failed: ${it.message}") }
-                .getOrDefault(emptyList())
+        suspend fun raw(label: String, block: suspend () -> List<JSONObject>): List<JSONObject> = try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("InnertubeSearch", "$label failed: ${e.message}")
+            emptyList()
+        }
 
-        val songs = raw("songs") { musicItems(query, SONG_FILTER) }
+        val songs = raw("songs") { musicItems(query, SONG_FILTER, limit) }
             .mapNotNull { parseMusicItem(it, SearchItemKind.SONG) }
-        val albums = raw("albums") { musicItems(query, ALBUM_FILTER) }
+        val albums = raw("albums") { musicItems(query, ALBUM_FILTER, limit) }
             .mapNotNull { parseMusicItem(it, SearchItemKind.ALBUM) }
         val artists = raw("artists") { webItems(query, ARTIST_FILTER) }
             .mapNotNull { parseArtist(it) }
@@ -62,6 +69,42 @@ class InnertubeSearchProvider : SearchProvider {
 
     override suspend fun collections(query: String, limit: Int): List<SearchCollection> =
         searchItems(query, limit).mapNotNull { it.collection }
+
+    override suspend fun artistAlbums(artistName: String, limit: Int): List<SearchCollection> = withContext(Dispatchers.IO) {
+        var channelFailure: Exception? = null
+        val channelAlbums = try {
+            fallback.artistAlbums(artistName, limit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            channelFailure = e
+            Log.w("InnertubeSearch", "Artist album tab failed for $artistName: ${e.message}")
+            emptyList()
+        }
+
+        var searchFailure: Exception? = null
+        val searchAlbums = try {
+            musicItems(artistName, ALBUM_FILTER, limit)
+                .mapNotNull { parseMusicItem(it, SearchItemKind.ALBUM)?.collection }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            searchFailure = e
+            Log.w("InnertubeSearch", "Artist album search failed for $artistName: ${e.message}")
+            emptyList()
+        }
+        val matchingSearchAlbums = ArtistAlbumCatalogPolicy.creditedSearchAlbums(artistName, searchAlbums)
+        if (channelAlbums.isEmpty() && matchingSearchAlbums.isEmpty()) {
+            if (channelFailure != null && searchFailure != null) {
+                throw IllegalStateException("Could not discover albums for $artistName", channelFailure)
+            }
+            if (channelFailure != null) throw channelFailure
+            if (searchFailure != null) throw searchFailure
+        }
+        (ArtistAlbumCatalogPolicy.forArtist(artistName, channelAlbums) + matchingSearchAlbums)
+            .distinctBy { it.id }
+            .take(limit)
+    }
 
     override suspend fun collectionTracks(item: SearchCollection, limit: Int): List<Track> = withContext(Dispatchers.IO) {
         val service = ServiceList.YouTube
@@ -96,26 +139,21 @@ class InnertubeSearchProvider : SearchProvider {
 
     override suspend fun resolve(track: Track): Track? = fallback.resolve(track)
 
-    private fun musicItems(query: String, params: String): List<JSONObject> {
+    private suspend fun musicItems(query: String, params: String, limit: Int): List<JSONObject> {
         val root = searchResponse(query, "WEB_REMIX", "1.20240724.01.00", params)
-        val sections = root.optJSONObject("contents")
-            ?.optJSONObject("tabbedSearchResultsRenderer")
-            ?.optJSONArray("tabs")
-            ?.optJSONObject(0)
-            ?.optJSONObject("tabRenderer")
-            ?.optJSONObject("content")
-            ?.optJSONObject("sectionListRenderer")
-            ?.optJSONArray("contents") ?: JSONArray()
-        val items = mutableListOf<JSONObject>()
-        for (i in 0 until sections.length()) {
-            val contents = sections.optJSONObject(i)?.optJSONObject("itemSectionRenderer")?.optJSONArray("contents")
-                ?: continue
-            for (j in 0 until contents.length()) {
-                val item = contents.optJSONObject(j)?.optJSONObject("musicResponsiveListItemRenderer")
-                if (item != null) items.add(item)
-            }
+        val initialItems = InnertubeMusicSearchParser.items(root)
+        return InnertubeContinuationPagination.collect(
+            initialItems = initialItems,
+            continuationToken = InnertubeMusicSearchParser.continuationToken(root),
+            limit = limit
+        ) { token ->
+            val page = searchContinuationResponse(token, "WEB_REMIX", "1.20240724.01.00")
+            val pageItems = InnertubeMusicSearchParser.items(page)
+            InnertubeContinuationPage(
+                items = pageItems,
+                continuationToken = InnertubeMusicSearchParser.continuationToken(page)
+            )
         }
-        return items
     }
 
     private fun webItems(query: String, params: String): List<JSONObject> {
@@ -138,15 +176,31 @@ class InnertubeSearchProvider : SearchProvider {
 
     private fun searchResponse(query: String, clientName: String, clientVersion: String, params: String): JSONObject {
         val body = JSONObject()
-            .put("context", JSONObject().put(
-                "client", JSONObject()
-                    .put("clientName", clientName)
-                    .put("clientVersion", clientVersion)
-                    .put("hl", "en")
-                    .put("gl", "US")
-            ))
+            .put("context", searchContext(clientName, clientVersion))
             .put("query", query)
             .put("params", params)
+        return postSearch(body)
+    }
+
+    private fun searchContinuationResponse(
+        continuation: String,
+        clientName: String,
+        clientVersion: String
+    ): JSONObject = postSearch(
+        JSONObject()
+            .put("context", searchContext(clientName, clientVersion))
+            .put("continuation", continuation)
+    )
+
+    private fun searchContext(clientName: String, clientVersion: String) = JSONObject().put(
+        "client", JSONObject()
+            .put("clientName", clientName)
+            .put("clientVersion", clientVersion)
+            .put("hl", "en")
+            .put("gl", "US")
+    )
+
+    private fun postSearch(body: JSONObject): JSONObject {
         val request = Request.Builder()
             .url("https://www.youtube.com/youtubei/v1/search?key=$INNERTUBE_KEY&prettyPrint=false")
             .addHeader("User-Agent", "Mozilla/5.0")
@@ -207,7 +261,7 @@ class InnertubeSearchProvider : SearchProvider {
         if (id.isBlank()) return null
         val title = textOf(artist.optJSONObject("title"))
         val subtitle = textOf(artist.optJSONObject("videoCountText"))
-        val artwork = firstThumbnail(artist.optJSONArray("thumbnail"))
+        val artwork = ArtistChannelThumbnailParser.thumbnailUrl(artist)
         val collection = SearchCollection(
             id = id,
             title = title,

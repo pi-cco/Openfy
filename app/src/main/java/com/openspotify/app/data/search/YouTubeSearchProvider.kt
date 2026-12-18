@@ -13,12 +13,24 @@ import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
 import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
+import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
+import com.openspotify.app.data.artist.ArtistAlbumCatalogPolicy
+import kotlinx.coroutines.CancellationException
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 
 class YouTubeSearchProvider : SearchProvider {
+    private val httpClient = OkHttpClient.Builder().callTimeout(35, TimeUnit.SECONDS).build()
+
     init {
         NewPipe.init(NewPipeDownloader())
     }
@@ -99,6 +111,66 @@ class YouTubeSearchProvider : SearchProvider {
         result.distinctBy { it.id }
     }
 
+    override suspend fun artistAlbums(artistName: String, limit: Int): List<SearchCollection> = withContext(Dispatchers.IO) {
+        require(limit > 0) { "Album limit must be positive" }
+        val service = ServiceList.YouTube
+        val handler = service.getSearchQHFactory().fromQuery(
+            artistName,
+            listOf(YoutubeSearchQueryHandlerFactory.CHANNELS),
+            ""
+        )
+        val searchInfo = SearchInfo.getInfo(service, handler)
+        val channelCandidates = searchInfo.relatedItems.orEmpty()
+            .filterIsInstance<org.schabi.newpipe.extractor.channel.ChannelInfoItem>()
+            .toMutableList()
+        var searchPage: Page? = searchInfo.nextPage
+        val seenSearchPages = mutableSetOf<String>()
+        while (searchPage != null && seenSearchPages.add(searchPage.key())) {
+            val page = SearchInfo.getMoreItems(service, handler, searchPage)
+            channelCandidates += page.items
+                .filterIsInstance<org.schabi.newpipe.extractor.channel.ChannelInfoItem>()
+            searchPage = page.nextPage
+        }
+
+        val matchingChannels = ArtistAlbumCatalogPolicy.matchingArtistChannels(
+            artistName,
+            channelCandidates.distinctBy { it.url }
+        ) { it.name }
+        if (matchingChannels.isEmpty()) throw IllegalStateException("No exact YouTube channel found for artist $artistName")
+
+        val albums = mutableListOf<SearchCollection>()
+        for (channel in matchingChannels) {
+            val channelId = Regex("""/channel/(UC[A-Za-z0-9_-]+)""")
+                .find(channel.url)?.groupValues?.get(1)
+                ?: continue
+            try {
+                albums += musicArtistAlbums(channelId, channel.name, limit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("YouTubeSearch", "Could not read Music albums for ${channel.name}", e)
+            }
+
+            val extractor = service.getChannelTabExtractorFromId(channelId, ChannelTabs.ALBUMS)
+            try {
+                val tab = ChannelTabInfo.getInfo(extractor)
+                albums += tab.relatedItems.orEmpty().filterIsInstance<PlaylistInfoItem>().mapNotNull { it.toArtistAlbum() }
+                var page: Page? = tab.nextPage
+                val seenAlbumPages = mutableSetOf<String>()
+                while (page != null && albums.size < limit && seenAlbumPages.add(page.key())) {
+                    val more = ChannelTabInfo.getMoreItems(service, extractor.linkHandler as ListLinkHandler, page)
+                    albums += more.items.filterIsInstance<PlaylistInfoItem>().mapNotNull { it.toArtistAlbum() }
+                    page = more.nextPage
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("YouTubeSearch", "Could not read album tab for ${channel.name}", e)
+            }
+        }
+        ArtistAlbumCatalogPolicy.forArtist(artistName, albums).take(limit)
+    }
+
     override suspend fun collectionTracks(item: SearchCollection, limit: Int): List<Track> = withContext(Dispatchers.IO) {
         val service = ServiceList.YouTube
         val all = mutableListOf<StreamInfoItem>()
@@ -152,5 +224,121 @@ class YouTubeSearchProvider : SearchProvider {
             thumbnailUrl = thumbnails.firstOrNull()?.url,
             sourceUrl = url
         )
+    }
+
+    private suspend fun musicArtistAlbums(channelId: String, artistName: String, limit: Int): List<SearchCollection> {
+        val artistPage = browseResponse(channelId)
+        val shelf = findAlbumShelf(artistPage) ?: return emptyList()
+        val shelfTitle = shelf.optJSONObject("header")
+            ?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")
+            ?.optJSONObject("title")
+        val shelfEndpoint = shelfTitle?.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
+        val albumsBrowseId = shelfEndpoint?.optString("browseId")?.takeIf { it.isNotBlank() }
+        val albumsParams = shelfEndpoint?.optString("params")?.takeIf { it.isNotBlank() }
+        val albumsPage = if (albumsBrowseId != null && albumsParams != null) {
+            browseResponse(albumsBrowseId, albumsParams)
+        } else {
+            artistPage
+        }
+        val initialItems = InnertubeMusicSearchParser.albumItems(albumsPage)
+            .ifEmpty { InnertubeMusicSearchParser.albumItems(shelf) }
+            .mapNotNull { InnertubeMusicSearchParser.album(it, artistName) }
+        val browseId = albumsBrowseId ?: channelId
+        val params = albumsParams
+        return InnertubeContinuationPagination.collect(
+            initialItems = initialItems,
+            continuationToken = InnertubeMusicSearchParser.continuationToken(albumsPage),
+            limit = limit
+        ) { token ->
+            val nextPage = browseResponse(browseId, params, token)
+            InnertubeContinuationPage(
+                items = InnertubeMusicSearchParser.albumItems(nextPage)
+                    .mapNotNull { InnertubeMusicSearchParser.album(it, artistName) },
+                continuationToken = InnertubeMusicSearchParser.continuationToken(nextPage)
+            )
+        }
+    }
+
+    private fun browseResponse(
+        browseId: String,
+        params: String? = null,
+        continuation: String? = null
+    ): JSONObject {
+        val body = JSONObject()
+            .put(
+                "context",
+                JSONObject().put(
+                    "client",
+                    JSONObject()
+                        .put("clientName", "WEB_REMIX")
+                        .put("clientVersion", "1.20240724.01.00")
+                        .put("hl", "en")
+                        .put("gl", "US")
+                )
+            )
+            .put("browseId", browseId)
+        if (params != null) body.put("params", params)
+        if (continuation != null) body.put("continuation", continuation)
+        val request = Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/browse?key=${INNERTUBE_KEY}&prettyPrint=false")
+            .addHeader("User-Agent", "Mozilla/5.0")
+            .addHeader("Content-Type", "application/json")
+            .post(body.toString().toRequestBody())
+            .build()
+        return httpClient.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful) throw IllegalStateException("YouTube Music browse HTTP ${response.code}")
+            JSONObject(text)
+        }
+    }
+
+    private fun findAlbumShelf(root: JSONObject): JSONObject? {
+        val shelf = root.optJSONObject("musicCarouselShelfRenderer")
+        if (shelf != null) {
+            val title = shelf.optJSONObject("header")
+                ?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")
+                ?.optJSONObject("title")
+            if (jsonText(title).equals("Albums", ignoreCase = true)) return shelf
+        }
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            when (val value = root.opt(keys.next())) {
+                is JSONObject -> findAlbumShelf(value)?.let { return it }
+                is JSONArray -> {
+                    for (index in 0 until value.length()) {
+                        findAlbumShelf(value.optJSONObject(index) ?: continue)?.let { return it }
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun jsonText(node: JSONObject?): String {
+        if (node == null) return ""
+        val runs = node.optJSONArray("runs")
+        if (runs != null) {
+            return (0 until runs.length()).joinToString("") { runs.optJSONObject(it)?.optString("text").orEmpty() }
+        }
+        return node.optString("simpleText")
+    }
+
+    private fun PlaylistInfoItem.toArtistAlbum(): SearchCollection? {
+        val id = Regex("""[?&]list=([^&]+)""").find(url)?.groupValues?.get(1)
+            ?.takeIf { it.isNotBlank() } ?: return null
+        return SearchCollection(
+            id = id,
+            title = name,
+            subtitle = uploaderName.orEmpty(),
+            kind = CollectionKind.ALBUM,
+            thumbnailUrl = thumbnails.firstOrNull()?.url,
+            sourceUrl = url
+        )
+    }
+
+    private fun Page.key(): String = listOf(url.orEmpty(), id.orEmpty(), ids.orEmpty().joinToString(",")).joinToString("|")
+
+    private companion object {
+        const val INNERTUBE_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
     }
 }
