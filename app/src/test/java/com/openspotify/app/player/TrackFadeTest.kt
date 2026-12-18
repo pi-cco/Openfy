@@ -66,4 +66,32 @@ class TrackFadeTest {
             0.001f
         )
     }
+
+    @Test
+    fun fadeInGainNeverMutesWhenPositionIsBeforeFadeStart() {
+        assertEquals(
+            1f,
+            TrackFade.fadeInGain(
+                positionMs = 500,
+                fadeStartPositionMs = 180_000,
+                fadeMs = 2_000
+            ),
+            0.001f
+        )
+        assertEquals(
+            1f,
+            TrackFade.fadeInGain(
+                positionMs = 1_500,
+                fadeStartPositionMs = 2_000,
+                fadeMs = 2_000
+            ),
+            0.001f
+        )
+    }
+
+    @Test
+    fun zeroFadeDurationAlwaysReturnsFullVolume() {
+        assertEquals(1f, TrackFade.fadeInGain(0, 0, 0), 0.001f)
+        assertEquals(1f, TrackFade.fadeOutGain(9_500, 10_000, 0, hasNextTrack = true), 0.001f)
+    }
 }

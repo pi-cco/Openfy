@@ -1,11 +1,16 @@
 package com.openspotify.app.player
 
 import com.openspotify.app.data.model.Track
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 
 class PlaybackModePolicyTest {
     @Test
@@ -168,5 +173,54 @@ class PlaybackModePolicyTest {
             mapOf("one" to "/music/one.mp3", "two" to "/music/two.mp3"),
             resolved
         )
+    }
+
+    @Test
+    fun resolveUrisBoundsConcurrencyAndPreservesTrackOrder() = runBlocking(Dispatchers.Default) {
+        val tracks = (1..10).map { Track(id = "t$it", title = "Track $it") }
+        val active = AtomicInteger(0)
+        val maxObserved = AtomicInteger(0)
+
+        val resolved = PlaybackModePolicy.resolveUris(
+            tracks = tracks,
+            localUris = emptyMap(),
+            offlineOnly = false,
+            maxConcurrency = 3
+        ) { track ->
+            val now = active.incrementAndGet()
+            maxObserved.updateAndGet { prev -> maxOf(prev, now) }
+            try {
+                delay(30)
+                "https://audio.test/${track.id}"
+            } finally {
+                active.decrementAndGet()
+            }
+        }
+
+        assertTrue("Expected bounded concurrency <= 3, saw ${maxObserved.get()}", maxObserved.get() in 2..3)
+        assertEquals(tracks.map { it.id }, resolved?.keys?.toList())
+        assertEquals("https://audio.test/t10", resolved?.get("t10"))
+    }
+
+    @Test
+    fun resolveUrisPropagatesCancellationException() = runBlocking {
+        val tracks = listOf(
+            Track(id = "one", title = "One"),
+            Track(id = "two", title = "Two")
+        )
+        try {
+            PlaybackModePolicy.resolveUris(
+                tracks = tracks,
+                localUris = emptyMap(),
+                offlineOnly = false,
+                maxConcurrency = 2
+            ) { track ->
+                if (track.id == "two") throw CancellationException("cancelled")
+                "https://audio.test/${track.id}"
+            }
+            fail("Expected CancellationException to propagate")
+        } catch (_: CancellationException) {
+            // expected
+        }
     }
 }

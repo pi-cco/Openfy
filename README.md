@@ -6,19 +6,22 @@ A personal, sideloaded Android 8+ (API 26+) music app inspired by Spotify's core
 
 ## What works in this build
 
-- Spotify-style dark UI: bottom navigation, persistent mini player, full player screen.
-- Mini player shows artwork, title and artist, with favorite, previous, play/pause and next controls. Tap it to open the full player.
-- Playback controls include shuffle, repeat, global shuffle, a configurable crossfade, queue management, sleep timer, and resume position after restart.
+- Spotify-style dark UI: bottom navigation, persistent mini player with animated playing indicator, and full player screen.
+- Mini player shows artwork, title and artist, with download, favorite, previous, play/pause and next controls, plus swipe-to-skip. Tap it to open the full player.
+- Home screen surfaces **Continue listening**, **Most played**, quick-access cards, recently played, top artists, and genre radios.
+- Playback controls include shuffle, repeat, global shuffle, configurable crossfade, playback speed control (`0.5x`–`2.0x`, presets `0.75x`–`2.0x`), queue management (reorder, clear upcoming, **Play next**, **Add to queue**), enhanced sleep timer (presets, **End of track**, custom minutes, and `+5 min` extension), and resume position after restart.
+- Interactive synced lyrics: tap any timed lyric line to seek immediately, or copy lyrics in full-screen view.
+- Background playback with MediaSession notification controls persists when navigating back from the root screen.
 - The audio-output control opens Android's output switcher where supported, with Bluetooth settings as a fallback.
-- In-app YouTube search (NewPipeExtractor, no official API key).
+- In-app YouTube search (NewPipeExtractor, no official API key) with upload-age filtering and direct navigation to artist pages from artist results.
 - Recent searches are remembered and can be reused or cleared.
-- Streaming uses a public Invidious JSON API to resolve a direct audio stream, then caches it temporarily. Nothing is saved permanently for streaming.
+- Streaming uses a public Invidious JSON API to resolve a direct audio stream, then caches it temporarily. Settings displays the stream cache size and lets you **Clear audio cache** or **Clear search history**.
 - Download selected tracks as real audio files via automatic provider fallback.
-- Offline library grouped by **All / Artists / Genres / Favorites / Recent**.
+- Offline library grouped by **All / Artists / Albums / Genres / Playlists / Recent**, with sorting (**Recently added**, **Title A–Z**, **Artist**, **Most played**, **Duration**), search, listening stats, and batch selection (**Select all**, **Add to playlist**, **Delete**).
+- Playlists & Favourites support creating, renaming, reordering tracks, in-playlist search filtering, and **Download missing** tracks.
 - Artist pages show up to five online albums that are not already downloaded, with a **Load all** action for the rest. The full catalog and album track metadata are cached locally for seven days; only audio files are downloaded when requested.
 - Favorite toggle works for streamed and downloaded tracks and is persisted.
-- Editable genre per downloaded track.
-- Background playback with MediaSession notification controls.
+- Editable album and genre per downloaded track.
 
 ## Audio pipeline
 
@@ -63,12 +66,13 @@ Test checklist:
 1. Search for a copyright-free song; confirm results and recent-search chip.
 2. Tap play on one result; confirm mini player and notification controls.
 3. Use favorite, previous, play/pause and next directly in the mini player.
-4. Tap the mini player to open the full player; test seek, shuffle/repeat, queue tap, crossfade and sleep timer.
+4. Tap the mini player to open the full player; test seek, shuffle/repeat, playback speed, queue reorder/clear, interactive lyrics tap-to-seek, crossfade, and sleep timer (`End of track`, custom minutes, `+5 min`).
 5. Select 2 results and Download; confirm files appear in Library.
-6. In Library, check Artists/Genres/Favorites/Recent tabs; set a genre and favorite a track.
-7. Open an artist page; confirm downloaded albums are excluded, refresh the online album catalog, and try downloading one.
-8. Select an audio output and confirm Android routes playback to it.
-9. Force-stop the app during playback and reopen; confirm the same track resumes near its saved position.
+6. In Library, check All/Artists/Albums/Genres/Playlists/Recent tabs, sort options, listening stats, search, and batch selection (**Select all**, **Add to playlist**, **Delete**).
+7. In Favourites, test renaming a playlist, reordering tracks, in-playlist filtering, and **Download missing**.
+8. Open an artist page (from Home, Library, or a Search artist result); confirm downloaded albums are excluded, refresh the online album catalog, and try downloading one.
+9. Select an audio output and confirm Android routes playback to it.
+10. Press Back to exit the UI during playback and confirm background playback continues; check **Settings** for audio cache size, **Clear audio cache**, and **Clear search history**; force-stop and reopen to confirm the track resumes near its saved position.
 
 Downloads are stored in the app-owned directory:
 `Android\data\com.openspotify.app\files\Music\OpenSpotify`. No storage permission is required.
@@ -78,5 +82,5 @@ Downloads are stored in the app-owned directory:
 - YouTube titles/artists are best-effort because YouTube metadata is messy.
 - Artist album discovery combines exact-matching YouTube channels, YouTube Music artist album shelves, artist-credited search results, and Deezer's exact-artist discography. Deezer supplies authoritative album track metadata; each track is matched to an exact artist/title YouTube result for playback and downloads. Cached track metadata contains no audio files. The service endpoints are undocumented and may change; catalog refresh is available from the artist page.
 - Provider endpoints can break; swap them in `data/convert/ProviderConfig.kt`.
-- Search history, downloads and favorites use Room DB v3 with migrations from v1/v2.
+- Search history, downloads, playlists, and favorites use Room DB v5 with migrations from v1–v4.
 - Run `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug` to execute unit tests and build the debug APK.
