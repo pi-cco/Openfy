@@ -31,11 +31,31 @@ class ArtistAlbumCatalogPolicyTest {
     }
 
     @Test
+    fun artistPageShowsFiveByDefaultAndCanShowTheFullCatalog() {
+        val albums = (1..12).map { album("album-$it", "Album $it") }
+
+        assertEquals(
+            (1..5).map { "Album $it" },
+            ArtistAlbumCatalogPolicy.notDownloaded(albums, emptySet()).map { it.title }
+        )
+        assertEquals(
+            (1..12).map { "Album $it" },
+            ArtistAlbumCatalogPolicy.notDownloaded(albums, emptySet(), limit = Int.MAX_VALUE).map { it.title }
+        )
+    }
+
+    @Test
     fun artistChannelMatchingRejectsSimilarButDifferentArtists() {
         assertTrue(ArtistAlbumCatalogPolicy.matchesArtistChannel("Rumatera", "Rumatera"))
         assertTrue(ArtistAlbumCatalogPolicy.matchesArtistChannel("Rumatera", "Rumatera - Topic"))
         assertFalse(ArtistAlbumCatalogPolicy.matchesArtistChannel("Rumatera", "Rumatera Covers"))
         assertFalse(ArtistAlbumCatalogPolicy.matchesArtistChannel("Rumatera", "Rumatera Tribute"))
+    }
+
+    @Test
+    fun albumTitleMatchingIgnoresCaseAndWhitespaceOnly() {
+        assertTrue(ArtistAlbumCatalogPolicy.sameAlbumTitle("71 Gradi", " 71   GRADI "))
+        assertFalse(ArtistAlbumCatalogPolicy.sameAlbumTitle("71 Gradi", "71 Gradi Live"))
     }
 
     @Test

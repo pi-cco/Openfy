@@ -28,13 +28,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Timer
@@ -79,7 +79,7 @@ import kotlin.math.min
 fun AudioOutputPickerButton() {
     val context = LocalContext.current
     IconButton(onClick = { openAudioOutputPicker(context) }) {
-        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Choose audio output")
+        Icon(Icons.Default.Speaker, contentDescription = "Choose audio output")
     }
 }
 
