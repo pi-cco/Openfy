@@ -87,5 +87,16 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE downloaded_tracks ADD COLUMN album TEXT NOT NULL DEFAULT 'Uncategorized'")
             }
         }
+
+        /**
+         * Some development builds cached artist catalogs in schema v6. This branch does not use
+         * that table, so a downgrade only drops the disposable cache and keeps downloaded music,
+         * playlists and favourites intact.
+         */
+        val MIGRATION_6_5 = object : Migration(6, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS artist_catalogs")
+            }
+        }
     }
 }
