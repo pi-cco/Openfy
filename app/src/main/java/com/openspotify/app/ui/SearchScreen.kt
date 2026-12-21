@@ -129,19 +129,12 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
         else if (query.isBlank()) recentQueries.take(6)
         else recentQueries.filter { it.contains(query.trim(), ignoreCase = true) }.take(6)
     }
-    val browseCategories = remember {
-        listOf(
-            "Lo-fi beats",
-            "Pop hits",
-            "Rock classics",
-            "Hip-Hop",
-            "Jazz",
-            "Chill playlist",
-            "Electronic",
-            "Pinguini Tattici Nucleari"
-        )
+    val browseCategories by vm.browseGenres.collectAsState()
+    val discoveryCards by vm.discoveryCards.collectAsState()
+    LaunchedEffect(offlineOnly) {
+        if (!offlineOnly) vm.refreshDiscoveryGenresIfNeeded()
     }
-    val visibleRecommended = remember(searchFocused, query, recentQueries) {
+    val visibleRecommended = remember(searchFocused, query, recentQueries, browseCategories) {
         if (searchFocused && query.isBlank()) {
             browseCategories.filterNot { suggested ->
                 recentQueries.any { it.equals(suggested, ignoreCase = true) }
@@ -374,6 +367,29 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
                                                     )
                                                 }
                                             }
+                                        }
+                                    }
+                                }
+                                if (discoveryCards.isNotEmpty()) {
+                                    item(key = "discover-heading") {
+                                        SectionHeading("Discover for you")
+                                    }
+                                    items(discoveryCards.chunked(2), key = { pair -> "disc-" + pair.joinToString("-") { it.id } }) { pair ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 5.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            pair.forEachIndexed { colIdx, card ->
+                                                BrowseCategoryTile(
+                                                    title = card.title,
+                                                    paletteIndex = colIdx + 4,
+                                                    onClick = { chooseSuggestion(card.query) },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                            if (pair.size == 1) Spacer(Modifier.weight(1f))
                                         }
                                     }
                                 }

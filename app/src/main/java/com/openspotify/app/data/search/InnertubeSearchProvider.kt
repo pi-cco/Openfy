@@ -10,6 +10,8 @@ import com.openspotify.app.data.model.SearchItemKind
 import com.openspotify.app.data.model.Track
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -44,14 +46,25 @@ class InnertubeSearchProvider : SearchProvider {
             emptyList()
         }
 
-        val songs = raw("songs") { musicItems(query, SONG_FILTER, limit) }
-            .mapNotNull { parseMusicItem(it, SearchItemKind.SONG) }
-        val albums = raw("albums") { musicItems(query, ALBUM_FILTER, limit) }
-            .mapNotNull { parseMusicItem(it, SearchItemKind.ALBUM) }
-        val artists = raw("artists") { webItems(query, ARTIST_FILTER) }
-            .mapNotNull { parseArtist(it) }
-        val playlists = raw("playlists") { webItems(query, PLAYLIST_FILTER) }
-            .mapNotNull { parsePlaylist(it) }
+        val (songs, albums, artists, playlists) = coroutineScope {
+            val songsJob = async {
+                raw("songs") { musicItems(query, SONG_FILTER, limit) }
+                    .mapNotNull { parseMusicItem(it, SearchItemKind.SONG) }
+            }
+            val albumsJob = async {
+                raw("albums") { musicItems(query, ALBUM_FILTER, limit) }
+                    .mapNotNull { parseMusicItem(it, SearchItemKind.ALBUM) }
+            }
+            val artistsJob = async {
+                raw("artists") { webItems(query, ARTIST_FILTER) }
+                    .mapNotNull { parseArtist(it) }
+            }
+            val playlistsJob = async {
+                raw("playlists") { webItems(query, PLAYLIST_FILTER) }
+                    .mapNotNull { parsePlaylist(it) }
+            }
+            listOf(songsJob.await(), albumsJob.await(), artistsJob.await(), playlistsJob.await())
+        }
         Log.d("InnertubeSearch", "counts songs=${songs.size} albums=${albums.size} artists=${artists.size} playlists=${playlists.size}")
 
         val all = songs + albums + artists + playlists
@@ -68,8 +81,30 @@ class InnertubeSearchProvider : SearchProvider {
         }
     }
 
-    override suspend fun search(query: String, limit: Int): List<Track> =
-        searchItems(query, limit).mapNotNull { it.track }
+    private suspend fun searchSongsOnly(query: String, limit: Int): List<Track> = withContext(Dispatchers.IO) {
+        try {
+            musicItems(query, SONG_FILTER, limit)
+                .mapNotNull { parseMusicItem(it, SearchItemKind.SONG)?.track }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("InnertubeSearch", "songs-only search failed: ${e.message}")
+            emptyList()
+        }
+    }
+
+    override suspend fun search(query: String, limit: Int): List<Track> {
+        val songs = searchSongsOnly(query, limit)
+        return songs.ifEmpty {
+            try {
+                fallback.search(query, limit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+    }
 
     override suspend fun collections(query: String, limit: Int): List<SearchCollection> =
         searchItems(query, limit).mapNotNull { it.collection }
@@ -137,22 +172,19 @@ class InnertubeSearchProvider : SearchProvider {
         val deezerAlbumId = DEEZER_ALBUM_ID.find(item.sourceUrl.orEmpty())?.groupValues?.get(1)?.toLongOrNull()
         if (deezerAlbumId != null) {
             val albumArtist = item.subtitle
-            return@withContext discographySource.tracks(deezerAlbumId, limit).mapNotNull { deezerTrack ->
+            // Return Deezer track metadata immediately (1 request) instead of resolving
+            // every track eagerly. Exact title+artist YouTube matching happens right
+            // before playback or download via resolve().
+            return@withContext discographySource.tracks(deezerAlbumId, limit).mapIndexed { index, deezerTrack ->
                 val expectedArtist = deezerTrack.artistName.ifBlank { albumArtist }
-                val query = "$expectedArtist ${deezerTrack.title}"
-                fun matches(result: Track): Boolean =
-                    ArtistAlbumCatalogPolicy.sameAlbumTitle(result.title, deezerTrack.title) &&
-                        (
-                            ArtistAlbumCatalogPolicy.matchesArtistChannel(albumArtist, result.artist) ||
-                                ArtistAlbumCatalogPolicy.matchesArtistChannel(expectedArtist, result.artist)
-                            )
-                val matchedTrack = search(query, 12).firstOrNull(::matches)
-                    ?: fallback.search(query, 12).firstOrNull(::matches)
-                    ?: return@mapNotNull null
-                matchedTrack.copy(
-                    album = item.title,
-                    durationSeconds = deezerTrack.durationSeconds.takeIf { it > 0 }?.toLong()
-                        ?: matchedTrack.durationSeconds
+                Track(
+                    id = "deezer-track:$deezerAlbumId:$index",
+                    title = deezerTrack.title,
+                    artist = expectedArtist,
+                    durationSeconds = deezerTrack.durationSeconds.coerceAtLeast(0).toLong(),
+                    thumbnailUrl = item.thumbnailUrl,
+                    sourceUrl = "https://api.deezer.com/album/$deezerAlbumId",
+                    album = item.title
                 )
             }
         }
@@ -186,7 +218,24 @@ class InnertubeSearchProvider : SearchProvider {
         all.distinctBy { videoId(it.url) }.take(limit).map { it.toTrack() }
     }
 
-    override suspend fun resolve(track: Track): Track? = fallback.resolve(track)
+    override suspend fun resolve(track: Track): Track? = withContext(Dispatchers.IO) {
+        if (track.id.startsWith("deezer-track:") || track.sourceUrl?.startsWith("https://api.deezer.com/album/") == true) {
+            val expectedArtist = track.artist
+            val query = "$expectedArtist ${track.title}"
+            fun matches(result: Track): Boolean =
+                ArtistAlbumCatalogPolicy.sameAlbumTitle(result.title, track.title) &&
+                    ArtistAlbumCatalogPolicy.matchesArtistChannel(expectedArtist, result.artist)
+            val matched = searchSongsOnly(query, 12).firstOrNull(::matches)
+                ?: fallback.search(query, 12).firstOrNull(::matches)
+                ?: return@withContext null
+            return@withContext matched.copy(
+                album = track.album ?: matched.album,
+                durationSeconds = track.durationSeconds.takeIf { it > 0L } ?: matched.durationSeconds,
+                thumbnailUrl = matched.thumbnailUrl ?: track.thumbnailUrl
+            )
+        }
+        fallback.resolve(track)
+    }
 
     private suspend fun musicItems(query: String, params: String, limit: Int): List<JSONObject> {
         val root = searchResponse(query, "WEB_REMIX", "1.20240724.01.00", params)

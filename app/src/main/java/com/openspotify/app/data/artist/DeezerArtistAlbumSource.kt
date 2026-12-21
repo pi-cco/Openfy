@@ -54,6 +54,18 @@ internal class DeezerArtistAlbumSource(
         tracks.take(limit)
     }
 
+    suspend fun genres(limit: Int = 16): List<String> = withContext(Dispatchers.IO) {
+        val data = getJson("$API_BASE/genre").optJSONArray("data") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until data.length()) {
+                val item = data.optJSONObject(i) ?: continue
+                if (item.optLong("id", 0L) == 0L) continue
+                val name = item.optString("name").trim()
+                if (name.isNotBlank()) add(name)
+            }
+        }.distinctBy { it.lowercase(Locale.ROOT) }.take(limit)
+    }
+
     private fun getJson(url: String): JSONObject {
         val request = Request.Builder()
             .url(url)
