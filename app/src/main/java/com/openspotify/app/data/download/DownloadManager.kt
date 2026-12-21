@@ -72,14 +72,78 @@ class DownloadManager(private val context: Context) {
         ).maxBitrateKbps
     }.getOrDefault(null)
 
+    var onStorageWarning: ((String) -> Unit)? = null
+
+    fun resolveDownloadDirectory(): ResolvedDownloadDir {
+        val options = DownloadStoragePolicy.availableOptions(context)
+        return DownloadStoragePolicy.resolveTarget(
+            options = options,
+            preferredId = DownloadStoragePolicy.preferredId(prefs),
+            preferredKind = DownloadStoragePolicy.preferredKind(prefs)
+        )
+    }
+
+    suspend fun moveAllDownloadsTo(
+        targetDir: File,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+    ): StorageMoveResult = withContext(Dispatchers.IO) {
+        if (!targetDir.exists()) targetDir.mkdirs()
+        val targetCanonical = runCatching { targetDir.canonicalPath }.getOrElse { targetDir.absolutePath }
+        val allTracks = dao.allOnce()
+        val total = allTracks.size
+        var moved = 0
+        var skipped = 0
+        var failed = 0
+        allTracks.forEachIndexed { index, entity ->
+            val src = File(entity.localPath)
+            if (!src.exists()) {
+                skipped++
+                onProgress(index + 1, total)
+                return@forEachIndexed
+            }
+            val srcParent = runCatching { src.parentFile?.canonicalPath }.getOrNull()
+            if (srcParent == targetCanonical) {
+                skipped++
+                onProgress(index + 1, total)
+                return@forEachIndexed
+            }
+            val dst = File(targetDir, src.name)
+            val tmp = File(targetDir, ".${src.name}.moving")
+            try {
+                if (tmp.exists()) tmp.delete()
+                src.copyTo(tmp, overwrite = true)
+                if (tmp.length() != src.length()) {
+                    tmp.delete()
+                    failed++
+                } else {
+                    if (dst.exists()) dst.delete()
+                    if (!tmp.renameTo(dst)) {
+                        tmp.copyTo(dst, overwrite = true)
+                        tmp.delete()
+                    }
+                    dao.setLocalPath(entity.id, dst.absolutePath)
+                    src.delete()
+                    MediaScannerConnection.scanFile(context, arrayOf(dst.absolutePath), null, null)
+                    moved++
+                }
+            } catch (_: Exception) {
+                tmp.delete()
+                failed++
+            }
+            onProgress(index + 1, total)
+        }
+        StorageMoveResult(movedCount = moved, skippedCount = skipped, failedCount = failed)
+    }
+
     suspend fun download(
         track: Track,
         onProgress: ((bytesDownloaded: Long, totalBytes: Long, bytesPerSecond: Long) -> Unit)? = null
     ) = withContext(Dispatchers.IO) {
         val existing = dao.find(track.id)
         if (existing != null && File(existing.localPath).exists()) return@withContext existing
-        val base = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: context.filesDir
-        val dir = File(base, "OpenSpotify")
+        val resolvedDir = resolveDownloadDirectory()
+        resolvedDir.warningMessage?.let { warning -> onStorageWarning?.invoke(warning) }
+        val dir = resolvedDir.directory
         if (!dir.exists()) dir.mkdirs()
         val enriched = metadata.enrich(track)
         val stem = "${FileNames.safe(enriched.displayArtist)} - ${FileNames.safe(enriched.displayTitle)}"

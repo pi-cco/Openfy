@@ -59,12 +59,41 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsDialog(vm: AppViewModel) {
     val show by vm.showSettings.collectAsState()
+    val pendingSdMoveCount by vm.pendingSdMoveCount.collectAsState()
+    if (pendingSdMoveCount > 0) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = vm::dismissPendingSdMove,
+            containerColor = OpenfyColors.ElevatedSurface,
+            title = { Text("SD card available", color = OpenfyColors.TextPrimary) },
+            text = {
+                Text(
+                    "Move $pendingSdMoveCount downloaded song${if (pendingSdMoveCount == 1) "" else "s"} from Internal storage to your SD card?",
+                    color = OpenfyColors.TextSecondary
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = vm::confirmPendingSdMove) {
+                    Text("Move to SD", color = OpenfyColors.BrightHighlight)
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = vm::dismissPendingSdMove) {
+                    Text("Not now", color = OpenfyColors.TextPrimary)
+                }
+            }
+        )
+    }
+
     if (!show) return
     val downloadQuality by vm.downloadQuality.collectAsState()
     val streamingQuality by vm.streamingQuality.collectAsState()
     val dataSaverMode by vm.dataSaverMode.collectAsState()
     val downloadNetworkMode by vm.downloadNetworkMode.collectAsState()
     val duplicateChoice by vm.duplicateChoice.collectAsState()
+    val storageOptions by vm.storageOptions.collectAsState()
+    val selectedStorageKind by vm.selectedStorageKind.collectAsState()
+    val selectedStorageId by vm.selectedStorageId.collectAsState()
+    val storageMoveProgress by vm.storageMoveProgress.collectAsState()
     val crossfadeSeconds by PlayerController.crossfadeSeconds.collectAsState()
     val playbackCacheBytes by vm.playbackCacheBytes.collectAsState()
     var clearedHistoryNotice by remember { mutableStateOf(false) }
@@ -213,6 +242,51 @@ fun SettingsDialog(vm: AppViewModel) {
                         },
                         onSelect = vm::setDownloadNetworkMode
                     )
+                    HorizontalDivider(color = OpenfyColors.HairlineDivider, modifier = Modifier.padding(vertical = 12.dp))
+                    val activeOption = storageOptions.firstOrNull {
+                        it.id == selectedStorageId || (selectedStorageId.isNullOrBlank() && it.kind == selectedStorageKind)
+                    } ?: storageOptions.firstOrNull { it.kind == selectedStorageKind }
+                        ?: storageOptions.firstOrNull()
+                    if (storageOptions.isNotEmpty()) {
+                        val sdUnavailable = selectedStorageKind == com.openspotify.app.data.download.DownloadStorageKind.SD_CARD &&
+                            storageOptions.none { it.kind == com.openspotify.app.data.download.DownloadStorageKind.SD_CARD }
+                        Text(
+                            text = "Download location",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = OpenfyColors.TextPrimary
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = when {
+                                storageMoveProgress != null -> storageMoveProgress!!
+                                sdUnavailable -> "SD card unavailable — falling back to Internal storage"
+                                else -> "Switching moves all downloaded songs to the selected storage"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (sdUnavailable) MaterialTheme.colorScheme.error else OpenfyColors.TextSecondary
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        storageOptions.forEachIndexed { idx, option ->
+                            val isSelected = option.id == activeOption?.id
+                            val freeLabel = formatSettingsBytes(option.freeBytes)
+                            androidx.compose.foundation.layout.Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OpenfyPillChip(
+                                    label = "${option.label} · $freeLabel free",
+                                    selected = isSelected,
+                                    onClick = {
+                                        if (!isSelected && storageMoveProgress == null) {
+                                            vm.selectDownloadStorage(option)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
                     HorizontalDivider(color = OpenfyColors.HairlineDivider, modifier = Modifier.padding(vertical = 12.dp))
                     SettingPillRow(
                         title = "Duplicate downloads",

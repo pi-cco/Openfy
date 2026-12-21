@@ -8,10 +8,12 @@ import android.net.NetworkCapabilities
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.openspotify.app.OpenSpotifyApp
+import com.openspotify.app.data.artist.AlbumTrackMergePolicy
 import com.openspotify.app.data.artist.ArtistAlbumCatalogPolicy
 import com.openspotify.app.data.artist.ArtistAlbumCatalogSnapshot
 import com.openspotify.app.data.artist.ArtistAlbumCatalogStore
 import com.openspotify.app.data.artist.ArtistArtworkRepository
+import com.openspotify.app.data.artist.DeezerArtistAlbumSource
 import com.openspotify.app.data.db.DownloadedTrackEntity
 import com.openspotify.app.data.db.FavoriteTrackEntity
 import com.openspotify.app.data.db.PlaylistEntity
@@ -21,6 +23,9 @@ import com.openspotify.app.data.db.SearchHistoryEntity
 import com.openspotify.app.data.library.LibrarySortOrder
 import com.openspotify.app.data.download.DownloadManager
 import com.openspotify.app.data.download.DownloadQueueManager
+import com.openspotify.app.data.download.DownloadStorageKind
+import com.openspotify.app.data.download.DownloadStoragePolicy
+import com.openspotify.app.data.download.StorageOption
 import com.openspotify.app.data.lyrics.LyricsRepository
 import com.openspotify.app.data.metadata.MetadataEnricher
 import com.openspotify.app.data.model.DataSaverMode
@@ -39,6 +44,9 @@ import com.openspotify.app.data.model.Track
 import com.openspotify.app.data.search.InnertubeSearchProvider
 import com.openspotify.app.data.search.CollectionTrackMetadataStore
 import com.openspotify.app.data.search.CollectionTrackSnapshot
+import com.openspotify.app.data.search.DeezerGenreCache
+import com.openspotify.app.data.search.DiscoveryCard
+import com.openspotify.app.data.search.DiscoveryPolicy
 import com.openspotify.app.data.search.SearchProvider
 import com.openspotify.app.player.PlaybackCache
 import com.openspotify.app.player.PlaybackModePolicy
@@ -49,17 +57,24 @@ import com.openspotify.app.player.QueueReorderPolicy
 import com.openspotify.app.player.StreamPreloadPolicy
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import java.io.File
@@ -98,6 +113,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val artistAlbumCatalogStore = ArtistAlbumCatalogStore(
         app.getSharedPreferences("artist_album_catalog", Context.MODE_PRIVATE)
     )
+    private val deezerGenreCache = DeezerGenreCache(
+        app.getSharedPreferences("discovery_prefs", Context.MODE_PRIVATE)
+    )
+    private val deezerSource = DeezerArtistAlbumSource()
     private val collectionTrackMetadataStore = CollectionTrackMetadataStore(
         app.getSharedPreferences("collection_track_metadata", Context.MODE_PRIVATE)
     )
@@ -149,10 +168,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val artistAlbumCatalogs: StateFlow<Map<String, ArtistAlbumCatalogSnapshot>> = _artistAlbumCatalogs
     private val _artistAlbumCatalogLoading = MutableStateFlow<Set<String>>(emptySet())
     val artistAlbumCatalogLoading: StateFlow<Set<String>> = _artistAlbumCatalogLoading
+    private val _albumCatalogTracks = MutableStateFlow<Map<String, List<Track>>>(emptyMap())
+    val albumCatalogTracks: StateFlow<Map<String, List<Track>>> = _albumCatalogTracks
+    private val inFlightAlbumCatalogKeys = mutableSetOf<String>()
     private val _selectedLibrary = MutableStateFlow<Set<String>>(emptySet())
     val selectedLibrary: StateFlow<Set<String>> = _selectedLibrary
+    private val _storageOptions = MutableStateFlow<List<StorageOption>>(emptyList())
+    val storageOptions: StateFlow<List<StorageOption>> = _storageOptions
+    private val _selectedStorageKind = MutableStateFlow(DownloadStoragePolicy.preferredKind(prefs))
+    val selectedStorageKind: StateFlow<DownloadStorageKind> = _selectedStorageKind
+    private val _selectedStorageId = MutableStateFlow(DownloadStoragePolicy.preferredId(prefs))
+    val selectedStorageId: StateFlow<String?> = _selectedStorageId
+    private val _storageMoveProgress = MutableStateFlow<String?>(null)
+    val storageMoveProgress: StateFlow<String?> = _storageMoveProgress
+    private val _pendingSdMoveCount = MutableStateFlow(0)
+    val pendingSdMoveCount: StateFlow<Int> = _pendingSdMoveCount
+    private var sdMovePromptDismissed = false
     private val _searchFocusRequests = MutableStateFlow(0)
     val searchFocusRequests: StateFlow<Int> = _searchFocusRequests
+    private val _browseGenres = MutableStateFlow(
+        DiscoveryPolicy.resolveGenres(deezerGenreCache.load()?.second.orEmpty())
+    )
+    val browseGenres: StateFlow<List<String>> = _browseGenres
+    private val _discoveryCards = MutableStateFlow<List<DiscoveryCard>>(emptyList())
+    val discoveryCards: StateFlow<List<DiscoveryCard>> = _discoveryCards
 
     private val _downloadQuality = MutableStateFlow(
         runCatching { DownloadQuality.valueOf(prefs.getString(KEY_DOWNLOAD_QUALITY, DownloadQuality.HIGH.name) ?: DownloadQuality.HIGH.name) }
@@ -220,6 +259,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var searchJob: Job? = null
     private var autoSearchJob: Job? = null
     private var collectionLoadJob: Job? = null
+    private var globalShufflePrepJob: Job? = null
+    private val queueActionMutex = Mutex()
+    private val collectionLoadsMutex = Mutex()
+    private val inFlightCollectionLoads = mutableMapOf<String, Deferred<List<Track>>>()
     private var lastAutoSearchedQuery = ""
     private val searchCache = LinkedHashMap<String, Pair<Long, List<SearchItem>>>()
 
@@ -252,6 +295,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         track.album?.takeIf { it.isNotBlank() } ?: "Uncategorized"
 
     private fun resetGlobalShuffle() {
+        globalShufflePrepJob?.cancel()
+        globalShufflePrepJob = null
         globalShufflePlayed.clear()
         globalPreparedNextIds.clear()
         globalShufflePool = emptyList()
@@ -259,6 +304,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         refreshStorageStats()
+        downloads.onStorageWarning = { warning ->
+            viewModelScope.launch {
+                _messageIsError.value = true
+                _message.value = warning
+            }
+        }
+        refreshStorageOptions()
+        viewModelScope.launch {
+            combine(library, favoriteIds) { tracks, favs ->
+                DiscoveryPolicy.buildPersonalizedCards(tracks, favs)
+            }.collect { cards ->
+                _discoveryCards.value = cards
+            }
+        }
         viewModelScope.launch {
             library.collect { tracks ->
                 tracks.asSequence()
@@ -303,7 +362,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             if (PlayerController.globalShuffle.value) {
-                viewModelScope.launch { ensureGlobalShuffleNext(track) }
+                globalShufflePrepJob?.cancel()
+                globalShufflePrepJob = viewModelScope.launch { ensureGlobalShuffleNext(track) }
             }
         }
         PlayerController.onNextRequested = { track ->
@@ -339,9 +399,48 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------- Settings / search state ----------------
 
-    fun setQuery(value: String) { _query.value = value }
+    private fun clearSearchResults() {
+        searchJob?.cancel()
+        searchJob = null
+        autoSearchJob?.cancel()
+        autoSearchJob = null
+        lastAutoSearchedQuery = ""
+        _loading.value = false
+        _items.value = emptyList()
+        _selected.value = emptySet()
+        _messageIsError.value = false
+        _message.value = ""
+    }
+
+    fun setQuery(value: String) {
+        _query.value = value
+        if (value.isBlank()) clearSearchResults()
+    }
     fun setShowSettings(show: Boolean) { _showSettings.value = show }
     fun requestSearchFocus() { _searchFocusRequests.value = _searchFocusRequests.value + 1 }
+
+    fun refreshDiscoveryGenresIfNeeded() {
+        if (_offlineOnly.value || isDataSaverActive()) return
+        val cached = deezerGenreCache.load()
+        val now = System.currentTimeMillis()
+        if (!DiscoveryPolicy.shouldRefresh(cached?.first, now)) {
+            if (cached != null) _browseGenres.value = DiscoveryPolicy.resolveGenres(cached.second)
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val genres = withContext(Dispatchers.IO) { deezerSource.genres(limit = 16) }
+                if (genres.isNotEmpty()) {
+                    deezerGenreCache.save(genres, System.currentTimeMillis())
+                    _browseGenres.value = DiscoveryPolicy.resolveGenres(genres)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep cached or default genres silently when offline/unreachable.
+            }
+        }
+    }
     fun setOfflineOnly(enabled: Boolean) {
         _offlineOnly.value = enabled
         prefs.edit().putBoolean(KEY_OFFLINE_ONLY, enabled).apply()
@@ -374,6 +473,83 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _playbackCacheBytes.value = withContext(Dispatchers.IO) {
                 PlaybackCache.cacheSizeBytes(getApplication())
+            }
+        }
+        refreshStorageOptions()
+    }
+
+    fun refreshStorageOptions() {
+        viewModelScope.launch {
+            val options = withContext(Dispatchers.IO) {
+                DownloadStoragePolicy.availableOptions(getApplication())
+            }
+            _storageOptions.value = options
+            val preferredKind = _selectedStorageKind.value
+            val sdOption = options.firstOrNull {
+                it.kind == DownloadStorageKind.SD_CARD &&
+                    (_selectedStorageId.value.isNullOrBlank() || it.id == _selectedStorageId.value)
+            } ?: options.firstOrNull { it.kind == DownloadStorageKind.SD_CARD }
+
+            if (preferredKind == DownloadStorageKind.SD_CARD && sdOption != null && !sdMovePromptDismissed) {
+                val tracks = withContext(Dispatchers.IO) { dao.allOnce() }
+                val outsideCount = DownloadStoragePolicy.countTracksOutsideTarget(
+                    preferredKind = preferredKind,
+                    sdOption = sdOption,
+                    localPaths = tracks.map { it.localPath }
+                )
+                _pendingSdMoveCount.value = outsideCount
+            } else if (sdOption == null) {
+                _pendingSdMoveCount.value = 0
+                sdMovePromptDismissed = false
+            }
+        }
+    }
+
+    fun selectDownloadStorage(option: StorageOption) {
+        if (_storageMoveProgress.value != null) return
+        _selectedStorageKind.value = option.kind
+        _selectedStorageId.value = option.id
+        sdMovePromptDismissed = false
+        _pendingSdMoveCount.value = 0
+        prefs.edit()
+            .putString(DownloadStoragePolicy.PREF_STORAGE_KIND, option.kind.name)
+            .putString(DownloadStoragePolicy.PREF_STORAGE_ID, option.id)
+            .apply()
+        moveAllDownloadsTo(option)
+    }
+
+    fun confirmPendingSdMove() {
+        val sdOption = _storageOptions.value.firstOrNull {
+            it.kind == DownloadStorageKind.SD_CARD &&
+                (_selectedStorageId.value.isNullOrBlank() || it.id == _selectedStorageId.value)
+        } ?: _storageOptions.value.firstOrNull { it.kind == DownloadStorageKind.SD_CARD }
+        _pendingSdMoveCount.value = 0
+        if (sdOption != null) moveAllDownloadsTo(sdOption)
+    }
+
+    fun dismissPendingSdMove() {
+        sdMovePromptDismissed = true
+        _pendingSdMoveCount.value = 0
+    }
+
+    private fun moveAllDownloadsTo(option: StorageOption) {
+        viewModelScope.launch {
+            _storageMoveProgress.value = "Moving songs to ${option.label}..."
+            try {
+                val result = downloads.moveAllDownloadsTo(option.directory) { done, total ->
+                    _storageMoveProgress.value = "Moving $done / $total to ${option.label}..."
+                }
+                _messageIsError.value = result.failedCount > 0
+                _message.value = when {
+                    result.failedCount > 0 ->
+                        "Moved ${result.movedCount} songs to ${option.label}; ${result.failedCount} could not be moved."
+                    result.movedCount > 0 ->
+                        "Moved ${result.movedCount} song${if (result.movedCount == 1) "" else "s"} to ${option.label}."
+                    else -> "Downloads will be saved to ${option.label}."
+                }
+                refreshStorageStats()
+            } finally {
+                _storageMoveProgress.value = null
             }
         }
     }
@@ -451,6 +627,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _query.value = value
         val q = value.trim()
         autoSearchJob?.cancel()
+        if (q.isBlank()) {
+            clearSearchResults()
+            return
+        }
         if (q.length < 2 || isDataSaverActive() || _offlineOnly.value) return
         if (q.equals(lastAutoSearchedQuery, ignoreCase = true)) return
         autoSearchJob = viewModelScope.launch {
@@ -545,9 +725,44 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------- Playback ----------------
 
+    private fun isUnresolvedDeezerTrack(track: Track): Boolean =
+        track.id.startsWith("deezer-track:") || track.sourceUrl?.startsWith("https://api.deezer.com/album/") == true
+
+    private suspend fun resolveIfDeezer(track: Track): Track? {
+        if (!isUnresolvedDeezerTrack(track)) return track
+        return withContext(Dispatchers.IO) { searchProvider.resolve(track) }
+    }
+
+    private suspend fun resolveCollectionPlayableTracks(tracks: List<Track>): List<Track> {
+        if (tracks.none(::isUnresolvedDeezerTrack)) return tracks
+        val semaphore = Semaphore(5)
+        return coroutineScope {
+            tracks.map { track ->
+                async(Dispatchers.IO) {
+                    if (!isUnresolvedDeezerTrack(track)) {
+                        track
+                    } else {
+                        semaphore.withPermit {
+                            try {
+                                searchProvider.resolve(track)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                    }
+                }
+            }.awaitAll().filterNotNull()
+        }
+    }
+
     fun play(track: Track, collectionTracks: List<Track> = emptyList()) {
         val request = playbackRequestGate.begin()
         playRequestJob?.cancel()
+        // A single song must not inherit a stale artist/genre radio session.
+        radioSession = null
+        resetGlobalShuffle()
         playRequestJob = viewModelScope.launch {
             try {
                 val path = track.localPath?.takeIf { File(it).exists() }
@@ -569,11 +784,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     return@launch
                 }
-                val resolved = withContext(Dispatchers.IO) { downloads.resolveStream(track) }
+                val playableTrack = resolveIfDeezer(track)
+                if (playableTrack == null) {
+                    playbackRequestGate.runIfLatest(request) {
+                        _messageIsError.value = true
+                        _message.value = "Could not find an exact playable match for \"${track.displayTitle}\"."
+                    }
+                    return@launch
+                }
+                val resolved = withContext(Dispatchers.IO) { downloads.resolveStream(playableTrack) }
                 playbackRequestGate.runIfLatest(request) {
                     activeOnlineCollectionTracks = collectionTracks
                     PlayerController.setOnlineCollectionPlayback(collectionTracks.isNotEmpty())
-                    PlayerController.playTracks(listOf(track), mapOf(track.id to resolved.url))
+                    PlayerController.playTracks(listOf(playableTrack), mapOf(playableTrack.id to resolved.url))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -594,11 +817,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         radioSession = null
         activeOnlineCollectionTracks = emptyList()
         PlayerController.setOnlineCollectionPlayback(false)
-        PlayerController.setGlobalShuffle(false)
-        PlayerController.setShuffle(false)
         resetGlobalShuffle()
         val list = tracks.map { it.toTrack() }
-        PlayerController.playLocal(list, startIndex.coerceIn(0, list.lastIndex))
+        val startId = list.getOrNull(startIndex)?.id
+        val shuffle = PlayerController.shuffle.value
+        val source = if (shuffle) shuffledWithoutRepeats(list) else list
+        val start = if (startId == null) 0 else source.indexOfFirst { it.id == startId }.coerceAtLeast(0)
+        PlayerController.setShuffle(shuffle)
+        PlayerController.playLocal(source, start)
     }
 
     fun playMixed(
@@ -644,11 +870,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     if (!preserveRadio) {
                         radioSession = null
-                        PlayerController.setGlobalShuffle(false)
                     }
+                    // Global shuffle is a mode: only an explicit radio play or the user turns it
+                    // off. Local shuffle must stay in sync with the order we are about to play.
                     resetGlobalShuffle()
                     activeOnlineCollectionTracks = emptyList()
                     PlayerController.setOnlineCollectionPlayback(false)
+                    PlayerController.setShuffle(shuffle)
                     PlayerController.playTracks(source, paths, start)
                 }
             }
@@ -734,7 +962,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playRequestJob?.cancel()
         playRequestJob = viewModelScope.launch {
             try {
-                val tracks = loadCollectionTracks(collection)
+                val rawTracks = loadCollectionTracks(collection)
+                val tracks = resolveCollectionPlayableTracks(rawTracks)
                 if (tracks.isEmpty()) {
                     playbackRequestGate.runIfLatest(request) {
                         _messageIsError.value = true
@@ -788,24 +1017,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!collectionTrackMetadataStore.shouldRefresh(cached, System.currentTimeMillis())) {
             return@withContext cached?.tracks.orEmpty()
         }
-        try {
-            val tracks = searchProvider.collectionTracks(collection)
-            if (tracks.isNotEmpty()) {
-                collectionTrackMetadataStore.save(
-                    collection.id,
-                    CollectionTrackSnapshot(System.currentTimeMillis(), tracks)
-                )
-                tracks
-            } else {
-                cached?.tracks.orEmpty()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (cached == null) throw e
-            android.util.Log.w("OpenfyCollectionTracks", "Using cached tracks for ${collection.title}", e)
-            cached.tracks
+        val deferred = collectionLoadsMutex.withLock {
+            inFlightCollectionLoads[collection.id] ?: async(Dispatchers.IO) {
+                try {
+                    val tracks = searchProvider.collectionTracks(collection)
+                    if (tracks.isNotEmpty()) {
+                        collectionTrackMetadataStore.save(
+                            collection.id,
+                            CollectionTrackSnapshot(System.currentTimeMillis(), tracks)
+                        )
+                        tracks
+                    } else {
+                        cached?.tracks.orEmpty()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (cached == null) throw e
+                    android.util.Log.w("OpenfyCollectionTracks", "Using cached tracks for ${collection.title}", e)
+                    cached.tracks
+                } finally {
+                    collectionLoadsMutex.withLock { inFlightCollectionLoads.remove(collection.id) }
+                }
+            }.also { inFlightCollectionLoads[collection.id] = it }
         }
+        deferred.await()
     }
 
     fun dismissCollection() {
@@ -959,6 +1195,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 playbackRequestGate.runIfLatest(request) {
                     isLatest = true
                     PlayerController.setGlobalShuffle(false)
+                    resetGlobalShuffle()
                     radioSession = RadioSession("artist:$artistName", ordered.tracks, ordered.albums, ordered.startAlbum)
                 }
                 if (isLatest) {
@@ -1018,6 +1255,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 playbackRequestGate.runIfLatest(request) {
                     isLatest = true
                     PlayerController.setGlobalShuffle(false)
+                    resetGlobalShuffle()
                     radioSession = RadioSession("genre:$genreName", ordered.tracks, ordered.albums, ordered.startAlbum)
                 }
                 if (isLatest) {
@@ -1045,7 +1283,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             resetGlobalShuffle()
             return
         }
-        viewModelScope.launch {
+        globalShufflePrepJob?.cancel()
+        globalShufflePrepJob = viewModelScope.launch {
             prepareGlobalShufflePool(PlayerController.currentTrack.value, restart = true)
             ensureGlobalShuffleNext(PlayerController.currentTrack.value)
         }
@@ -1186,6 +1425,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (existing != null && existing.id in PlayerController.userQueuedIds.value) return
         if (existing != null && existing.id in globalPreparedNextIds && existing.id != current.id) return
         val picked = pickGlobalShuffle(current, restart = false) ?: return
+        // Re-check state after async resolution so stale results never overwrite a newer mode or user queue.
+        if (!PlayerController.globalShuffle.value) return
+        if (PlayerController.currentTrack.value?.id != current.id) return
+        val updatedNext = PlayerController.queueItems.value.getOrNull(PlayerController.currentIndex.value + 1)
+        if (updatedNext != null && updatedNext.id in PlayerController.userQueuedIds.value) return
         PlayerController.replaceNext(picked.first, picked.second)
         globalPreparedNextIds += picked.first.id
     }
@@ -1213,73 +1457,79 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun playNextInQueue(track: Track) {
         viewModelScope.launch {
-            try {
-                val uri = resolveTrackUri(track)
-                if (uri.isNullOrBlank()) {
-                    _messageIsError.value = true
-                    _message.value = if (_offlineOnly.value) {
-                        "Offline only is on. This song is not downloaded."
-                    } else {
-                        "Could not queue this song."
-                    }
-                    return@launch
-                }
-                if (PlayerController.queueItems.value.isEmpty() || PlayerController.currentIndex.value < 0) {
-                    PlayerController.playTracks(listOf(track), mapOf(track.id to uri))
-                } else {
-                    val added = PlayerController.addToQueue(track, resolvedUri = uri)
-                    if (!added) {
+            queueActionMutex.withLock {
+                try {
+                    val playable = resolveIfDeezer(track)
+                    val uri = playable?.let { resolveTrackUri(it) }
+                    if (playable == null || uri.isNullOrBlank()) {
                         _messageIsError.value = true
-                        _message.value = "Could not queue this song."
-                        return@launch
+                        _message.value = if (_offlineOnly.value) {
+                            "Offline only is on. This song is not downloaded."
+                        } else {
+                            "Could not queue this song."
+                        }
+                        return@withLock
                     }
-                    val from = PlayerController.queueItems.value.lastIndex
-                    val target = (PlayerController.currentIndex.value + 1).coerceIn(0, from)
-                    if (from > target) {
-                        PlayerController.moveQueueItem(from, target)
+                    if (PlayerController.queueItems.value.isEmpty() || PlayerController.currentIndex.value < 0) {
+                        PlayerController.playTracks(listOf(playable), mapOf(playable.id to uri))
+                    } else {
+                        val added = PlayerController.addToQueue(playable, resolvedUri = uri)
+                        if (!added) {
+                            _messageIsError.value = true
+                            _message.value = "Could not queue this song."
+                            return@withLock
+                        }
+                        val from = PlayerController.queueItems.value.lastIndex
+                        val target = (PlayerController.currentIndex.value + 1).coerceIn(0, from)
+                        if (from > target) {
+                            PlayerController.moveQueueItem(from, target)
+                        }
                     }
+                    _messageIsError.value = false
+                    _message.value = "Playing \"${playable.displayTitle}\" next"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _messageIsError.value = true
+                    _message.value = e.message ?: "Could not queue song"
                 }
-                _messageIsError.value = false
-                _message.value = "Playing \"${track.displayTitle}\" next"
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _messageIsError.value = true
-                _message.value = e.message ?: "Could not queue song"
             }
         }
     }
 
     fun enqueueTrack(track: Track) {
         viewModelScope.launch {
-            try {
-                val uri = resolveTrackUri(track)
-                if (uri.isNullOrBlank()) {
-                    _messageIsError.value = true
-                    _message.value = if (_offlineOnly.value) {
-                        "Offline only is on. This song is not downloaded."
-                    } else {
-                        "Could not queue this song."
-                    }
-                    return@launch
-                }
-                if (PlayerController.queueItems.value.isEmpty() || PlayerController.currentIndex.value < 0) {
-                    PlayerController.playTracks(listOf(track), mapOf(track.id to uri))
-                } else {
-                    val added = PlayerController.addToQueue(track, resolvedUri = uri)
-                    if (!added) {
+            queueActionMutex.withLock {
+                try {
+                    val playable = resolveIfDeezer(track)
+                    val uri = playable?.let { resolveTrackUri(it) }
+                    if (playable == null || uri.isNullOrBlank()) {
                         _messageIsError.value = true
-                        _message.value = "Could not queue this song."
-                        return@launch
+                        _message.value = if (_offlineOnly.value) {
+                            "Offline only is on. This song is not downloaded."
+                        } else {
+                            "Could not queue this song."
+                        }
+                        return@withLock
                     }
+                    if (PlayerController.queueItems.value.isEmpty() || PlayerController.currentIndex.value < 0) {
+                        PlayerController.playTracks(listOf(playable), mapOf(playable.id to uri))
+                    } else {
+                        val added = PlayerController.addToQueue(playable, resolvedUri = uri)
+                        if (!added) {
+                            _messageIsError.value = true
+                            _message.value = "Could not queue this song."
+                            return@withLock
+                        }
+                    }
+                    _messageIsError.value = false
+                    _message.value = "Added \"${playable.displayTitle}\" to queue"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _messageIsError.value = true
+                    _message.value = e.message ?: "Could not queue song"
                 }
-                _messageIsError.value = false
-                _message.value = "Added \"${track.displayTitle}\" to queue"
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _messageIsError.value = true
-                _message.value = e.message ?: "Could not queue song"
             }
         }
     }
@@ -1351,10 +1601,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 switchToGlobalShuffle(request, current)
                 return
             }
-            if (PlayerController.globalShuffle.value || PlayerController.shuffle.value) {
+            if (PlaybackModePolicy.usesGlobalRecommendation(
+                    globalShuffle = PlayerController.globalShuffle.value,
+                    localShuffle = PlayerController.shuffle.value
+                )
+            ) {
                 performGlobalShuffle(request, current, restart = false, insertNext = true, playInserted = true)
                 return
             }
+            // Local shuffle is handled by ExoPlayer's shuffled queue; only global shuffle
+            // replaces the exhausted queue with cross-collection recommendations here.
             val onlineNext = OnlineCollectionPlaybackPolicy.nextSequentialTrack(
                 tracks = activeOnlineCollectionTracks,
                 currentTrackId = current.id,
@@ -1436,7 +1692,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             try {
-                val tracks = loadCollectionTracks(collection)
+                val rawTracks = loadCollectionTracks(collection)
+                val tracks = resolveCollectionPlayableTracks(rawTracks)
                 if (tracks.isEmpty()) {
                     _messageIsError.value = true
                     _message.value = "No songs to download."
@@ -1458,6 +1715,104 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun downloadTrack(track: Track) = downloadTracks("Download", listOf(track))
+
+    fun downloadOnlineAlbumTrack(track: Track) {
+        viewModelScope.launch {
+            if (!canDownloadOnCurrentNetwork()) {
+                _messageIsError.value = true
+                _message.value = "Downloads are set to Wi-Fi only."
+                return@launch
+            }
+            try {
+                val playable = resolveIfDeezer(track)
+                if (playable == null) {
+                    _messageIsError.value = true
+                    _message.value = "Could not find an exact match for \"${track.displayTitle}\"."
+                    return@launch
+                }
+                downloadTracks("Download", listOf(playable))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _messageIsError.value = true
+                _message.value = e.message ?: "Could not download track"
+            }
+        }
+    }
+
+    /**
+     * Loads the full online tracklist for a downloaded album so missing songs can be
+     * shown dimmed in the album sheet without adding them to the automatic queue.
+     * Cache-first (7-day TTL); skips network calls when Offline only or Low Data mode is on.
+     */
+    fun loadAlbumCatalogTracks(artistName: String, albumTitle: String, fallbackArtwork: String? = null) {
+        val cleanArtist = artistName.trim()
+        val cleanAlbum = albumTitle.trim()
+        if (cleanArtist.isBlank() || cleanAlbum.isBlank() || cleanAlbum.equals("Uncategorized", ignoreCase = true)) {
+            return
+        }
+        val key = AlbumTrackMergePolicy.albumKey(cleanArtist, cleanAlbum)
+        if (_albumCatalogTracks.value.containsKey(key) || !inFlightAlbumCatalogKeys.add(key)) {
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val cachedArtistCatalog = withContext(Dispatchers.IO) {
+                    artistAlbumCatalogStore.load(cleanArtist)
+                }
+                var matchingAlbum = cachedArtistCatalog?.albums?.firstOrNull {
+                    ArtistAlbumCatalogPolicy.sameAlbumTitle(it.title, cleanAlbum)
+                }
+                if (matchingAlbum != null) {
+                    val cachedTracks = withContext(Dispatchers.IO) {
+                        collectionTrackMetadataStore.load(matchingAlbum!!.id)
+                    }
+                    if (cachedTracks != null && cachedTracks.tracks.isNotEmpty()) {
+                        _albumCatalogTracks.value = _albumCatalogTracks.value + (key to cachedTracks.tracks)
+                    }
+                }
+                if (_offlineOnly.value || isDataSaverActive()) return@launch
+
+                if (matchingAlbum == null) {
+                    val freshAlbums = withContext(Dispatchers.IO) {
+                        try {
+                            searchProvider.artistAlbums(cleanArtist, 40)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                    }
+                    if (freshAlbums.isNotEmpty()) {
+                        val snapshot = ArtistAlbumCatalogSnapshot(System.currentTimeMillis(), freshAlbums)
+                        withContext(Dispatchers.IO) { artistAlbumCatalogStore.save(cleanArtist, snapshot) }
+                        _artistAlbumCatalogs.value = _artistAlbumCatalogs.value +
+                            (cleanArtist.lowercase(Locale.ROOT) to snapshot)
+                        matchingAlbum = freshAlbums.firstOrNull {
+                            ArtistAlbumCatalogPolicy.sameAlbumTitle(it.title, cleanAlbum)
+                        }
+                    }
+                }
+                val albumCollection = matchingAlbum?.let {
+                    if (it.thumbnailUrl.isNullOrBlank() && !fallbackArtwork.isNullOrBlank()) {
+                        it.copy(thumbnailUrl = fallbackArtwork)
+                    } else {
+                        it
+                    }
+                } ?: return@launch
+                val tracks = loadCollectionTracks(albumCollection)
+                if (tracks.isNotEmpty()) {
+                    _albumCatalogTracks.value = _albumCatalogTracks.value + (key to tracks)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep downloaded-only view silently if online catalog lookup fails.
+            } finally {
+                inFlightAlbumCatalogKeys.remove(key)
+            }
+        }
+    }
 
     fun downloadMissingTracks(tracks: List<Track>, label: String) {
         if (tracks.isEmpty()) return
@@ -1656,6 +2011,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun delete(track: DownloadedTrackEntity) {
         viewModelScope.launch { withContext(Dispatchers.IO) { downloads.remove(track) } }
+    }
+
+    fun deleteCurrentTrack(track: Track) {
+        viewModelScope.launch {
+            val entity = withContext(Dispatchers.IO) { dao.find(track.id) } ?: return@launch
+            val currentIndex = PlayerController.queueItems.value.indexOfFirst { it.id == track.id }
+            if (currentIndex >= 0) {
+                PlayerController.removeFromQueue(currentIndex)
+            }
+            withContext(Dispatchers.IO) { downloads.remove(entity) }
+            _messageIsError.value = false
+            _message.value = "Deleted \"${track.displayTitle}\" from device"
+        }
     }
     fun setAlbum(id: String, album: String) {
         viewModelScope.launch { withContext(Dispatchers.IO) { dao.setAlbum(id, album.trim().ifBlank { "Uncategorized" }) } }
