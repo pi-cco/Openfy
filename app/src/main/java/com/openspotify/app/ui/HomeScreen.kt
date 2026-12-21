@@ -42,6 +42,11 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -78,6 +83,8 @@ import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.openspotify.app.R
+import com.openspotify.app.data.artist.AlbumSheetTrack
+import com.openspotify.app.data.artist.AlbumTrackMergePolicy
 import com.openspotify.app.data.artist.ArtistAlbumCatalogPolicy
 import com.openspotify.app.data.db.DownloadedTrackEntity
 import com.openspotify.app.data.model.DownloadState
@@ -936,7 +943,43 @@ private fun HomeCardSheet(card: HomeCard, vm: AppViewModel, onDismiss: () -> Uni
     val shuffle by PlayerController.shuffle.collectAsState()
     val globalShuffle by PlayerController.globalShuffle.collectAsState()
     val currentTrack by PlayerController.currentTrack.collectAsState()
+    val albumCatalogTracks by vm.albumCatalogTracks.collectAsState()
     val accent = rememberArtworkAccentColor(card.artwork, fallback = OpenfyColors.PrimaryAccent)
+    val isAlbum = card.kind == HomeKind.ALBUM
+    val albumArtist = remember(tracks) { tracks.firstOrNull()?.artist.orEmpty() }
+    LaunchedEffect(isAlbum, albumArtist, card.title) {
+        if (isAlbum && albumArtist.isNotBlank()) {
+            vm.loadAlbumCatalogTracks(albumArtist, card.title, card.artwork)
+        }
+    }
+    val onlineTracks = if (isAlbum && albumArtist.isNotBlank()) {
+        albumCatalogTracks[AlbumTrackMergePolicy.albumKey(albumArtist, card.title)].orEmpty()
+    } else {
+        emptyList()
+    }
+    val mergedTracks = remember(tracks, onlineTracks, isAlbum) {
+        if (isAlbum) AlbumTrackMergePolicy.merge(tracks, onlineTracks)
+        else tracks.map { AlbumSheetTrack.Downloaded(it) }
+    }
+    var optionsOnlineTrack by remember { mutableStateOf<Track?>(null) }
+
+    optionsOnlineTrack?.let { onlineTrack ->
+        TrackOptionsSheet(
+            title = onlineTrack.displayTitle,
+            subtitle = onlineTrack.displayArtist,
+            artworkUrl = onlineTrack.thumbnailUrl,
+            actions = listOf(
+                SheetAction("Play now", Icons.Rounded.PlayArrow) {
+                    vm.play(onlineTrack)
+                    onDismiss()
+                },
+                SheetAction("Download", Icons.Rounded.Download) { vm.downloadOnlineAlbumTrack(onlineTrack) },
+                SheetAction("Play next", Icons.AutoMirrored.Rounded.QueueMusic) { vm.playNextInQueue(onlineTrack) },
+                SheetAction("Add to queue", Icons.AutoMirrored.Rounded.PlaylistPlay) { vm.enqueueTrack(onlineTrack) }
+            ),
+            onDismiss = { optionsOnlineTrack = null }
+        )
+    }
 
     OpenfyModalSheet(onDismissRequest = onDismiss) {
         Column(
@@ -1035,53 +1078,131 @@ private fun HomeCardSheet(card: HomeCard, vm: AppViewModel, onDismiss: () -> Uni
                 modifier = Modifier.heightIn(max = 380.dp),
                 contentPadding = PaddingValues(bottom = 12.dp)
             ) {
-                itemsIndexed(tracks, key = { _, it -> it.id }) { idx, track ->
-                    val isCurrent = currentTrack?.id == track.id
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                if (card.kind == HomeKind.GENRE) {
-                                    vm.playGenre(card.title, shuffle = true, startTrackId = track.id)
-                                } else {
-                                    vm.playDownloadedTracks(
-                                        card.tracks,
-                                        shuffle = vm.currentShuffleMode(),
-                                        startTrackId = track.id
+                itemsIndexed(mergedTracks, key = { _, item -> item.key }) { idx, item ->
+                    when (item) {
+                        is AlbumSheetTrack.Downloaded -> {
+                            val track = item.entity
+                            val isCurrent = currentTrack?.id == track.id
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (card.kind == HomeKind.GENRE) {
+                                            vm.playGenre(card.title, shuffle = true, startTrackId = track.id)
+                                        } else {
+                                            vm.playDownloadedTracks(
+                                                AlbumTrackMergePolicy.queueableTracks(card.tracks),
+                                                shuffle = vm.currentShuffleMode(),
+                                                startTrackId = track.id
+                                            )
+                                        }
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${idx + 1}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isCurrent) OpenfyColors.BrightHighlight else OpenfyColors.TextTertiary,
+                                    modifier = Modifier.width(24.dp),
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                TrackArtwork(url = track.thumbnailUrl, size = 44.dp, corner = 7.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
+                                        color = if (isCurrent) OpenfyColors.BrightHighlight else OpenfyColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val dur = if (track.durationSeconds > 0) formatTime(track.durationSeconds * 1000L) else ""
+                                    Text(
+                                        text = if (dur.isEmpty()) track.artist else "${track.artist} · $dur",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = OpenfyColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                onDismiss()
                             }
-                            .padding(horizontal = 20.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "${idx + 1}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (isCurrent) OpenfyColors.BrightHighlight else OpenfyColors.TextTertiary,
-                            modifier = Modifier.width(24.dp),
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        TrackArtwork(url = track.thumbnailUrl, size = 44.dp, corner = 7.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = track.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
-                                color = if (isCurrent) OpenfyColors.BrightHighlight else OpenfyColors.TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val dur = if (track.durationSeconds > 0) formatTime(track.durationSeconds * 1000L) else ""
-                            Text(
-                                text = if (dur.isEmpty()) track.artist else "${track.artist} · $dur",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = OpenfyColors.TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        }
+                        is AlbumSheetTrack.OnlineOnly -> {
+                            val onlineTrack = item.track
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .combinedClickable(
+                                        onClick = {
+                                            vm.play(onlineTrack)
+                                            onDismiss()
+                                        },
+                                        onLongClick = { optionsOnlineTrack = onlineTrack }
+                                    )
+                                    .padding(start = 20.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${idx + 1}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = OpenfyColors.TextTertiary,
+                                    modifier = Modifier.width(24.dp),
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Box(modifier = Modifier.graphicsLayer { alpha = 0.52f }) {
+                                    TrackArtwork(url = onlineTrack.thumbnailUrl, size = 44.dp, corner = 7.dp)
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = onlineTrack.displayTitle,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = OpenfyColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val dur = if (onlineTrack.durationSeconds > 0) formatTime(onlineTrack.durationSeconds * 1000L) else ""
+                                    Text(
+                                        text = listOfNotNull(
+                                            onlineTrack.displayArtist,
+                                            dur.takeIf { it.isNotEmpty() },
+                                            "Not downloaded"
+                                        ).joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = OpenfyColors.TextTertiary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { vm.downloadOnlineAlbumTrack(onlineTrack) },
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = "Download ${onlineTrack.displayTitle}",
+                                        tint = OpenfyColors.TextSecondary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { optionsOnlineTrack = onlineTrack },
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "More options",
+                                        tint = OpenfyColors.TextSecondary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

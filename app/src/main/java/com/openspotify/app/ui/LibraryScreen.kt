@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -81,17 +82,21 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import com.openspotify.app.data.artist.AlbumSheetTrack
+import com.openspotify.app.data.artist.AlbumTrackMergePolicy
 import com.openspotify.app.data.db.DownloadedTrackEntity
 import com.openspotify.app.data.db.PlaylistSummary
 import com.openspotify.app.data.library.LibrarySortOrder
 import com.openspotify.app.data.library.LibrarySortPolicy
 import com.openspotify.app.data.model.DownloadQuality
+import com.openspotify.app.data.model.Track
 import com.openspotify.app.player.PlayerController
 import java.io.File
 
@@ -133,7 +138,9 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
     var showSortSheet by remember { mutableStateOf(false) }
     var showQualitySheet by remember { mutableStateOf(false) }
     var optionsTrack by remember { mutableStateOf<DownloadedTrackEntity?>(null) }
+    var optionsOnlineTrack by remember { mutableStateOf<Track?>(null) }
     var optionsPlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
+    val albumCatalogTracks by vm.albumCatalogTracks.collectAsState()
     val searchFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(searchOpen) {
@@ -640,18 +647,68 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
         )
     }
 
-    openGroup?.let { group ->
-        LibraryCollectionSheet(
-            group = group,
-            isGenre = mode == "Genres",
-            favoriteIds = favoriteIds,
-            currentTrackId = currentTrack?.id,
-            onDismiss = { openGroup = null },
-            onPlayAll = { vm.playLibrary(group.tracks); openGroup = null },
-            onPlayTrack = { index -> vm.playLibrary(group.tracks, index) },
-            onEdit = { editing = it },
-            onToggleFavorite = { vm.toggleFavoriteTracks(group.tracks.map { track -> track.toTrack() }) }
+    optionsOnlineTrack?.let { onlineTrack ->
+        TrackOptionsSheet(
+            title = onlineTrack.displayTitle,
+            subtitle = onlineTrack.displayArtist,
+            artworkUrl = onlineTrack.thumbnailUrl,
+            actions = listOf(
+                SheetAction("Play now", Icons.Rounded.PlayArrow) {
+                    vm.play(onlineTrack)
+                    openGroup = null
+                },
+                SheetAction("Download", Icons.Rounded.Download) { vm.downloadOnlineAlbumTrack(onlineTrack) },
+                SheetAction("Play next", Icons.AutoMirrored.Rounded.QueueMusic) { vm.playNextInQueue(onlineTrack) },
+                SheetAction("Add to queue", Icons.AutoMirrored.Rounded.PlaylistPlay) { vm.enqueueTrack(onlineTrack) }
+            ),
+            onDismiss = { optionsOnlineTrack = null }
         )
+    }
+
+    openGroup?.let { group ->
+        val isGenreMode = mode == "Genres"
+        val latestGroup = if (isGenreMode) {
+            genreGroups.firstOrNull { it.name == group.name } ?: group
+        } else {
+            albumGroups.firstOrNull { it.name == group.name } ?: group
+        }
+        val albumArtist = remember(latestGroup.tracks) {
+            latestGroup.tracks.firstOrNull()?.artist.orEmpty()
+        }
+        LaunchedEffect(isGenreMode, albumArtist, latestGroup.name) {
+            if (!isGenreMode && albumArtist.isNotBlank()) {
+                vm.loadAlbumCatalogTracks(albumArtist, latestGroup.name, latestGroup.artwork)
+            }
+        }
+        val onlineTracks = if (!isGenreMode && albumArtist.isNotBlank()) {
+            albumCatalogTracks[AlbumTrackMergePolicy.albumKey(albumArtist, latestGroup.name)].orEmpty()
+        } else {
+            emptyList()
+        }
+        if (latestGroup.tracks.isEmpty()) {
+            openGroup = null
+        } else {
+            LibraryCollectionSheet(
+                group = latestGroup,
+                isGenre = isGenreMode,
+                onlineTracks = onlineTracks,
+                favoriteIds = favoriteIds,
+                currentTrackId = currentTrack?.id,
+                isPlaying = isPlaying,
+                onDismiss = { openGroup = null },
+                onPlayAll = { vm.playLibrary(AlbumTrackMergePolicy.queueableTracks(latestGroup.tracks)); openGroup = null },
+                onPlayTrack = { index -> vm.playLibrary(AlbumTrackMergePolicy.queueableTracks(latestGroup.tracks), index) },
+                onPlayOnlineTrack = { track -> vm.play(track); openGroup = null },
+                onDownloadOnlineTrack = { track -> vm.downloadOnlineAlbumTrack(track) },
+                onOpenOnlineOptions = { track -> optionsOnlineTrack = track },
+                onOpenOptions = { track -> optionsTrack = track },
+                onLongPress = { track ->
+                    openGroup = null
+                    enterSelectionWith(track.id, latestGroup.name)
+                },
+                onToggleFavorite = { vm.toggleFavoriteTracks(latestGroup.tracks.map { track -> track.toTrack() }) }
+            )
+        }
     }
 
     editing?.let { editingTrack ->
@@ -1121,16 +1178,29 @@ private fun LibraryCollectionGrid(
 private fun LibraryCollectionSheet(
     group: AppViewModel.LibraryGroup,
     isGenre: Boolean,
+    onlineTracks: List<Track> = emptyList(),
     favoriteIds: Set<String>,
     currentTrackId: String?,
+    isPlaying: Boolean,
     onDismiss: () -> Unit,
     onPlayAll: () -> Unit,
     onPlayTrack: (Int) -> Unit,
-    onEdit: (DownloadedTrackEntity) -> Unit,
+    onPlayOnlineTrack: (Track) -> Unit = {},
+    onDownloadOnlineTrack: (Track) -> Unit = {},
+    onOpenOnlineOptions: (Track) -> Unit = {},
+    onOpenOptions: (DownloadedTrackEntity) -> Unit,
+    onLongPress: (DownloadedTrackEntity) -> Unit,
     onToggleFavorite: () -> Unit
 ) {
     val allFav = group.tracks.isNotEmpty() && group.tracks.all { it.id in favoriteIds }
     val accent = rememberArtworkAccentColor(group.artwork, fallback = OpenfyColors.PrimaryAccent)
+    val mergedTracks = remember(group.tracks, onlineTracks, isGenre) {
+        if (isGenre) group.tracks.map { AlbumSheetTrack.Downloaded(it) }
+        else AlbumTrackMergePolicy.merge(group.tracks, onlineTracks)
+    }
+    val downloadedIndexById = remember(group.tracks) {
+        group.tracks.mapIndexed { idx, track -> track.id to idx }.toMap()
+    }
 
     OpenfyModalSheet(onDismissRequest = onDismiss) {
         Column(
@@ -1199,38 +1269,86 @@ private fun LibraryCollectionSheet(
                 modifier = Modifier.heightIn(max = 380.dp),
                 contentPadding = PaddingValues(bottom = 12.dp)
             ) {
-                itemsIndexed(group.tracks, key = { _, track -> track.id }) { index, track ->
-                    val isCurrent = currentTrackId == track.id
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                onPlayTrack(index)
-                                onDismiss()
-                            }
-                            .padding(start = 20.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TrackArtwork(url = track.thumbnailUrl, size = 44.dp, corner = 8.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = track.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = if (isCurrent) OpenfyColors.BrightHighlight else OpenfyColors.TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = track.artist,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = OpenfyColors.TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                itemsIndexed(mergedTracks, key = { _, item -> item.key }) { _, item ->
+                    when (item) {
+                        is AlbumSheetTrack.Downloaded -> {
+                            val dlTrack = item.entity
+                            LibraryTrackRow(
+                                track = dlTrack,
+                                isCurrent = currentTrackId == dlTrack.id,
+                                isPlaying = isPlaying,
+                                isFavorite = dlTrack.id in favoriteIds,
+                                onPlay = {
+                                    downloadedIndexById[dlTrack.id]?.let(onPlayTrack)
+                                    onDismiss()
+                                },
+                                onOpenOptions = { onOpenOptions(dlTrack) },
+                                onLongPress = { onLongPress(dlTrack) }
                             )
                         }
-                        IconButton(onClick = { onEdit(track) }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Rounded.Edit, contentDescription = "Edit ${track.title}", tint = OpenfyColors.TextSecondary, modifier = Modifier.size(18.dp))
+                        is AlbumSheetTrack.OnlineOnly -> {
+                            val onlineTrack = item.track
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .combinedClickable(
+                                        onClick = { onPlayOnlineTrack(onlineTrack) },
+                                        onLongClick = { onOpenOnlineOptions(onlineTrack) }
+                                    )
+                                    .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(modifier = Modifier.graphicsLayer { alpha = 0.52f }) {
+                                    TrackArtwork(url = onlineTrack.thumbnailUrl, size = 50.dp, corner = 8.dp)
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = onlineTrack.displayTitle,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = OpenfyColors.TextSecondary
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = buildList {
+                                            add(onlineTrack.displayArtist)
+                                            if (onlineTrack.durationSeconds > 0L) {
+                                                add(formatTime(onlineTrack.durationSeconds * 1000L))
+                                            }
+                                            add("Not downloaded")
+                                        }.joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = OpenfyColors.TextTertiary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDownloadOnlineTrack(onlineTrack) },
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = "Download ${onlineTrack.displayTitle}",
+                                        tint = OpenfyColors.TextSecondary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onOpenOnlineOptions(onlineTrack) },
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "More options",
+                                        tint = OpenfyColors.TextSecondary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
