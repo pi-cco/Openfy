@@ -70,6 +70,24 @@ class PlaybackModePolicyTest {
     }
 
     @Test
+    fun localShuffleOwnsTheQueueAndNeverUsesGlobalRecommendations() {
+        assertEquals(
+            PlaybackModePolicy.ShuffleOwner.LOCAL,
+            PlaybackModePolicy.shuffleOwner(shuffle = true, globalShuffle = false)
+        )
+        assertEquals(
+            PlaybackModePolicy.ShuffleOwner.GLOBAL,
+            PlaybackModePolicy.shuffleOwner(shuffle = true, globalShuffle = true)
+        )
+        assertFalse(
+            PlaybackModePolicy.usesGlobalRecommendation(globalShuffle = false, localShuffle = true)
+        )
+        assertTrue(
+            PlaybackModePolicy.usesGlobalRecommendation(globalShuffle = true, localShuffle = true)
+        )
+    }
+
+    @Test
     fun manualNextDoesNothingWhenTheQueueAndRecommendationsAreExhausted() {
         assertEquals(
             PlaybackModePolicy.NextAction.NONE,

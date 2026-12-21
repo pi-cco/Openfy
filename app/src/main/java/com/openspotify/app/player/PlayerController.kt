@@ -97,7 +97,7 @@ object PlayerController {
     private val listenHistory = mutableListOf<String>()
     private val skippedIds = mutableListOf<String>()
     private var historyCursor = -1
-    private var navigatingHistory = false
+    private var pendingHistoryTransitions = 0
 
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -135,8 +135,8 @@ object PlayerController {
             val index = controllerIndex
                 ?.takeIf { it in queue.indices && queue[it].id == mediaId }
                 ?: queue.indexOfFirst { it.id == mediaId }
-            val wasHistoryNavigation = navigatingHistory
-            navigatingHistory = false
+            val wasHistoryNavigation = pendingHistoryTransitions > 0
+            if (wasHistoryNavigation) pendingHistoryTransitions--
             val newTrack = queue.getOrNull(index)
             _currentIndex.value = index
             _currentTrack.value = newTrack
@@ -428,7 +428,7 @@ object PlayerController {
         listenHistory.clear()
         skippedIds.clear()
         historyCursor = -1
-        navigatingHistory = false
+        pendingHistoryTransitions = 0
     }
 
     /** Adds a played song to the bounded history, discarding any forward branch. */
@@ -588,6 +588,7 @@ object PlayerController {
         if (uri.isBlank()) return
         val insertAt = _currentIndex.value + 1
         val item = mediaItem(track, uri)
+        val evicted = queue.getOrNull(insertAt)
         if (insertAt < player.mediaItemCount) {
             player.removeMediaItem(insertAt)
             player.addMediaItem(insertAt, item)
@@ -597,7 +598,17 @@ object PlayerController {
         val newQueue = queue.toMutableList()
         if (insertAt < newQueue.size) newQueue[insertAt] = track else newQueue.add(track)
         queue = newQueue
-        uris = uris + (track.id to uri)
+        val remainingIds = newQueue.map { it.id }
+        var nextUris = uris
+        if (evicted != null && evicted.id != track.id && !QueueReorderPolicy.retainUriOnRemove(remainingIds, evicted.id)) {
+            nextUris = nextUris - evicted.id
+        }
+        if (evicted != null && evicted.id != track.id &&
+            !QueueReorderPolicy.retainUserQueuedOnRemove(remainingIds, _currentIndex.value, evicted.id)
+        ) {
+            _userQueuedIds.value = _userQueuedIds.value - evicted.id
+        }
+        uris = nextUris + (track.id to uri)
         _queue.value = queue
     }
 
@@ -632,6 +643,7 @@ object PlayerController {
         } else if (index == oldCurrent) {
             val nextTrack = queue.getOrNull(newCurrent)
             _currentTrack.value = nextTrack
+            _positionMs.value = 0L
             _durationMs.value = ((nextTrack?.durationSeconds ?: 0L) * 1000L).coerceAtLeast(0L)
         }
     }
@@ -694,6 +706,10 @@ object PlayerController {
         val player = controller ?: return
         val target = historyTarget(1)
         val historyIndex = target?.let { queue.indexOfFirst { item -> item.id == it.second } } ?: -1
+        if (target != null && historyIndex == _currentIndex.value) {
+            // Skip past a duplicate history cursor entry pointing at the current track.
+            historyCursor = target.first
+        }
         val action = PlaybackModePolicy.nextAction(
             hasHistoryTarget = historyIndex >= 0 && historyIndex != _currentIndex.value,
             hasNextMediaItem = player.hasNextMediaItem(),
@@ -702,7 +718,7 @@ object PlayerController {
         )
         if (action == PlaybackModePolicy.NextAction.HISTORY && target != null) {
             historyCursor = target.first
-            navigatingHistory = true
+            pendingHistoryTransitions++
             player.seekTo(historyIndex, 0L)
             return
         }
@@ -724,10 +740,9 @@ object PlayerController {
     fun nextInQueue() {
         val player = controller ?: return
         if (queue.isEmpty()) return
-        val nextIndex = _currentIndex.value + 1
-        if (nextIndex in queue.indices) {
-            player.seekTo(nextIndex, 0L)
-        } else if (_repeat.value) {
+        if (player.hasNextMediaItem()) {
+            player.seekToNextMediaItem()
+        } else if (_repeat.value && !onlineCollectionPlayback) {
             player.seekTo(0, 0L)
         }
     }
@@ -736,11 +751,16 @@ object PlayerController {
     fun playNext(track: Track, uri: String) {
         val player = controller ?: return
         if (uri.isBlank()) return
-        val insertAt = (_currentIndex.value + 1).coerceIn(0, queue.size)
+        val maxInsert = minOf(queue.size, player.mediaItemCount)
+        val insertAt = (_currentIndex.value + 1).coerceIn(0, maxInsert)
         player.addMediaItem(insertAt, mediaItem(track, uri))
         queue = queue.toMutableList().apply { add(insertAt, track) }
         uris = uris + (track.id to uri)
         _queue.value = queue
+        _currentIndex.value = insertAt
+        _currentTrack.value = track
+        _positionMs.value = 0L
+        _durationMs.value = (track.durationSeconds * 1000L).coerceAtLeast(0L)
         player.seekTo(insertAt, 0L)
         player.play()
     }
@@ -753,7 +773,7 @@ object PlayerController {
             val index = queue.indexOfFirst { it.id == target.second }
             if (index >= 0 && index != _currentIndex.value) {
                 historyCursor = target.first
-                navigatingHistory = true
+                pendingHistoryTransitions++
                 player.seekTo(index, 0L)
                 return
             }
@@ -769,7 +789,10 @@ object PlayerController {
 
     fun playAtIndex(index: Int) {
         val player = controller ?: return
-        if (index in queue.indices) player.seekTo(index, 0L)
+        if (index in queue.indices) {
+            player.seekTo(index, 0L)
+            player.play()
+        }
     }
 
     /** Plays an already queued track without inserting a duplicate media item. */

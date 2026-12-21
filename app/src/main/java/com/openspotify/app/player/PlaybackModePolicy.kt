@@ -15,6 +15,12 @@ internal object PlaybackModePolicy {
         NONE
     }
 
+    enum class ShuffleOwner {
+        NONE,
+        LOCAL,
+        GLOBAL
+    }
+
     fun nextAction(
         hasHistoryTarget: Boolean,
         hasNextMediaItem: Boolean,
@@ -38,8 +44,18 @@ internal object PlaybackModePolicy {
         hasRecommendation = hasRecommendation
     )
 
+    fun shuffleOwner(shuffle: Boolean, globalShuffle: Boolean): ShuffleOwner = when {
+        globalShuffle -> ShuffleOwner.GLOBAL
+        shuffle -> ShuffleOwner.LOCAL
+        else -> ShuffleOwner.NONE
+    }
+
     fun playerShuffleEnabled(shuffle: Boolean, globalShuffle: Boolean): Boolean =
-        shuffle && !globalShuffle
+        shuffleOwner(shuffle, globalShuffle) == ShuffleOwner.LOCAL
+
+    /** Only global shuffle replaces an exhausted queue with cross-collection recommendations. */
+    fun usesGlobalRecommendation(globalShuffle: Boolean, localShuffle: Boolean): Boolean =
+        shuffleOwner(localShuffle, globalShuffle) == ShuffleOwner.GLOBAL
 
     suspend fun resolveUris(
         tracks: List<Track>,
