@@ -1,87 +1,118 @@
-# Openfy
+<div align="center">
 
-A personal, sideloaded Android 8+ (API 26+) music app inspired by Spotify's core flow. No premium plans or social features.
+# ⛵ Openfy
 
-**Use copyright-free content only.** Search and conversion use third-party/undocumented endpoints and can break or change without notice.
+**A personal, offline-first Android music player inspired by Spotify's flow.**  
+No ads. No subscriptions. No social clutter. Just your music.
 
-## What works in this build
+![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=flat-square&logo=android&logoColor=white)
+![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
+![Media3](https://img.shields.io/badge/Media3-ExoPlayer-4285F4?style=flat-square&logo=google&logoColor=white)
+![Room](https://img.shields.io/badge/Database-Room%20v5-1DB954?style=flat-square)
+![Version](https://img.shields.io/badge/Version-1.0.0-111111?style=flat-square)
 
-- Modern Spotify-inspired dark UI: bundled **Plus Jakarta Sans** typography, dynamic accent colors extracted from track artwork, edge-to-edge transparent headers, floating mini player with animated playing indicator, and a full-screen modal player (swipe down to dismiss).
-- Floating mini player shows artwork, title and artist, quick download (for un-downloaded streamed tracks), favorite, and play/pause, plus horizontal swipe left/right to skip previous/next. It hides automatically inside the full player.
-- Home screen surfaces category filter pills (**All / Music / Playlists / Albums / Artists**), quick-access cards, **Pick up where you left off**, **Jump back in** (most played), **Made for you**, **Recently played**, **Your top artists**, **Genre radios**, and **Discover & listen** mood tiles when the library is sparse.
-- Playback controls include shuffle, repeat, global shuffle, configurable crossfade, playback speed control (`0.5x`–`2.0x` presets), queue management (drag-handle reorder, clear upcoming, **Play next**, **Add to queue**), enhanced sleep timer (presets, **End of track**, custom minutes, and `+5 min` extension), and resume position after restart.
-- Interactive synced lyrics inside a dynamically tinted card: tap any timed lyric line to seek immediately, or expand to full screen with copy and live playback controls.
-- Background playback with MediaSession notification controls persists when navigating back from the root screen.
-- The audio-output control opens Android's output switcher where supported, with Bluetooth settings as a fallback.
-- In-app YouTube search (NewPipeExtractor, no official API key) with **Browse all** genre/mood tiles, upload-age filtering, long-press multi-select, and direct navigation to artist pages from artist results.
-- Recent searches are remembered and can be reused or cleared.
-- Streaming uses a public Invidious JSON API to resolve a direct audio stream, then caches it temporarily. Settings displays the stream cache size and lets you **Clear audio cache** or **Clear search history**.
-- Download selected tracks as real audio files via automatic provider fallback.
-- Offline library grouped by **All / Artists / Albums / Genres / Playlists / Recent**, with sorting (**Recently added**, **Title A–Z**, **Artist**, **Most played**, **Duration**), search, listening stats, and batch selection (**Select all**, **Add to playlist**, **Delete**).
-- Playlists & Favourites support creating, renaming, reordering tracks, in-playlist search filtering, and **Download missing** tracks.
-- Artist pages show up to five online albums that are not already downloaded, with a **Load all** action for the rest. The full catalog and album track metadata are cached locally for seven days; only audio files are downloaded when requested.
-- Favorite toggle works for streamed and downloaded tracks and is persisted.
-- Editable album and genre per downloaded track.
-- Settings, downloads queue, track options, sleep timer, and playlist pickers use modern `ModalBottomSheet`s with inline pill selectors.
+</div>
 
-## Audio pipeline
+> **Legal note:** Openfy is intended for **copyright-free content only**. Search, metadata, and stream resolution rely on third-party/undocumented endpoints that can change or rate-limit without notice.
 
-1. **Search:** NewPipeExtractor searches YouTube.
-2. **Resolve:** the app asks a public Invidious instance for the video's audio formats. The returned Google URL is IP-bound, so it is rewritten through the instance with `local=true` and fetched by the app.
-3. **Stream:** audio is downloaded into `cacheDir` and played by Media3 ExoPlayer. If Invidious fails, Cobalt/Vevioz converters and NewPipe direct streams are tried as fallbacks.
-4. **Download:** the same resolved audio is saved permanently using its native extension (`.m4a`, `.webm`, `.ogg`, or `.mp3` when a converter supplied it). This avoids a lossy on-device re-encode and keeps downloads fast.
+---
 
-### Provider fallback
+## ✨ Features
 
-Configured in `app/src/main/java/com/openspotify/app/data/convert/ProviderConfig.kt`:
+### 🎨 Design & Experience
+- **Spotify-inspired dark UI** with bundled **Plus Jakarta Sans** typography, edge-to-edge transparent headers, and smooth animations.
+- **Dynamic artwork theming** — accents on the mini player, full player, lyrics card, and album/genre sheets adapt to the current cover art.
+- **Floating mini player** with animated equalizer indicator, favorite, quick download, play/pause, and **horizontal swipe** to skip tracks.
+- **Full-screen player** with **swipe left/right on the artwork** to change tracks, swipe down to dismiss, interactive synced lyrics (tap any line to seek, full-screen view, copy), and **Delete from device** inside the 3-dots menu.
+- **Modern `ModalBottomSheet`s** for track options, settings, download queue, playback speed, and sleep timer.
 
-1. **Invidious** — public undocumented JSON API; returns direct audio formats.
-2. **Cobalt** — community aggregator; replace with your own instance for reliability.
-3. **Vevioz** — job-based converter fallback.
+### 🎧 Playback & Queue
+- **Smart playback modes** — local collection **Shuffle**, **Repeat**, and **Global shuffle** (cross-collection mode that plays through its pool without repeats).
+- **Hardened queue & history** — drag-to-reorder upcoming tracks, **Play next**, **Add to queue**, clear upcoming, remove from queue, and consistent history cursor handling across rapid skips.
+- **Configurable crossfade** (`Off` to `12s`) fading out the ending track and fading in the next.
+- **Playback speed presets** (`0.5x` – `2.0x`).
+- **Enhanced sleep timer** — presets, **End of track**, custom minutes, and `+5 min` extension.
+- **Background playback** via Media3 `MediaLibrarySession` with notification/headset/output-switcher controls and **saved resume position** across restarts.
 
-Some hosted instances use bot protection or verification challenges. The app reports those failures and tries the next provider; it does not attempt to bypass protection.
+### 📚 Library & Albums
+- Grouped by **All / Artists / Albums / Genres / Playlists / Recent** with sorting (**Recently added**, **Title A–Z**, **Artist**, **Most played**, **Duration**), inline search, and batch multi-select.
+- **Full song actions everywhere** — 3-dots menu and long-press multi-select work inside **Albums** and **Genres** sheets just like in **All** view.
+- **Complete album tracklists** — downloaded albums also show missing tracks (dimmed, with **Download** and **3-dots**). Automatic album playback only queues **downloaded** songs; tapping a missing track directly streams just that song.
+- **Artist pages** — preview up to 5 online albums not yet downloaded, expand with **Load all**, and refresh on demand (7-day local metadata cache).
+- **Playlists & Favourites** — create, rename, reorder, filter in-playlist, and **Download missing** tracks.
+- **Editable metadata** — update album and genre per downloaded song.
 
-## Build
+### 🔍 Search & Low-Data Discovery
+- **YouTube & YouTube Music search** without an official API key, upload-age filtering, long-press multi-select, and direct artist navigation.
+- **Instant clear** — clearing the search bar cancels in-flight requests and jumps right back to **Recent searches**, **Discover for you**, and **Browse all**.
+- **Discover for you** — personalized discovery cards computed locally from your play counts, favorites, and recency (zero extra network calls).
+- **Live-cached genres** — real genres fetched from Deezer and cached for 7 days (skipped automatically in **Offline only** or **Low data** mode).
+- **Fast Deezer album preview** — non-downloaded Deezer albums show their tracklist in **1 request**, resolving exact YouTube artist+title matches lazily right before playback or download.
 
-Requirements: JDK 17+, Android SDK platform 34 and build-tools 34+.
+### 💾 Downloads & Storage
+- **Choose your storage location** in **Settings → DATA & DOWNLOADS → Download location** (**Internal storage** or **SD card** with live free space, zero extra storage permissions).
+- **Automatic migration** — switching storage safely moves existing downloaded files (copy → verify size → update DB → remove old).
+- **Smart SD card fallback** — if the SD card is removed, new downloads fall back to Internal storage with a warning; when the card returns, Openfy prompts you to move those songs back.
+- **Wi-Fi only / Cellular** download network controls, duplicate handling (**Ask / Replace / Keep both / Skip**), automatic retry, and stream cache management.
 
+---
+
+## 🏗 Audio Pipeline
+
+1. **Search:** InnerTube (YouTube Music) with parallel category queries and NewPipeExtractor fallback.
+2. **Metadata & Discography:** Deezer API (exact-artist discography, album tracklists, genres) cached locally for 7 days.
+3. **Resolve:** Invidious public JSON API with Cobalt, Vevioz, and NewPipe direct stream fallbacks.
+4. **Stream & Cache:** Cached in `cacheDir` and played by Media3 ExoPlayer.
+5. **Download:** Saved in its native audio container (`.m4a`, `.webm`, `.ogg`, or `.mp3`) inside the app-owned Music directory (`Android/data/com.openspotify.app/files/Music/OpenSpotify`) on Internal storage or your SD card.
+
+---
+
+## 🛠 Build & Install
+
+### Requirements
+- **JDK 17+**
+- **Android SDK** platform `34` & build-tools `34+`
+- Android **8.0+ (API 26)** device for sideloading
+
+### Build & Run Tests
 ```powershell
-.\gradlew.bat assembleDebug
+.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug
 ```
 
-APK: `app\build\outputs\apk\debug\app-debug.apk`
-
-`local.properties` currently points at `C:\Users\giosu\AppData\Local\Android\Sdk`; adjust it on another machine.
-
-## Install and test
-
-Connect a device with USB debugging enabled, then:
-
+### Install via ADB
 ```powershell
 adb devices
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
-Test checklist:
+### Automated Releases (GitHub Actions)
+Pushing a version tag matching `v*` triggers `.github/workflows/release.yml`, which runs all JVM unit tests, builds the APK, uploads it as a workflow artifact, and publishes a GitHub Release with auto-generated release notes:
 
-1. Search for a copyright-free song; confirm results and recent-search chip.
-2. Tap play on one result; confirm mini player and notification controls.
-3. Use favorite, play/pause, and horizontal swipe left/right to skip in the floating mini player.
-4. Tap the mini player to open the full player (confirm bottom nav and mini player hide); test seek, shuffle/repeat, playback speed, queue reorder/clear, interactive lyrics tap-to-seek, crossfade, and sleep timer (`End of track`, custom minutes, `+5 min`), then swipe down to dismiss.
-5. Long-press a search result to select multiple songs (e.g. 2 results) and tap Download; confirm files appear in Library.
-6. In Library, check All/Artists/Albums/Genres/Playlists/Recent filter pills, sort options, listening stats, inline search toggle, and batch selection (**Select all**, **Add to playlist**, **Delete**).
-7. In Favourites, test renaming a playlist, reordering tracks, in-playlist filtering, and **Download missing**.
-8. Open an artist page (from Home, Library, or a Search artist result); confirm downloaded albums are excluded, refresh the online album catalog, and try downloading one.
-9. Select an audio output and confirm Android routes playback to it.
-10. Press Back to exit the UI during playback and confirm background playback continues; check **Settings** for audio cache size, **Clear audio cache**, and **Clear search history**; force-stop and reopen to confirm the track resumes near its saved position.
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
 
-Downloads are stored in the app-owned directory:
-`Android\data\com.openspotify.app\files\Music\OpenSpotify`. No storage permission is required.
+You can also trigger it manually from **Actions → Release → Run workflow**.
 
-## Notes
+---
 
-- YouTube titles/artists are best-effort because YouTube metadata is messy.
-- Artist album discovery combines exact-matching YouTube channels, YouTube Music artist album shelves, artist-credited search results, and Deezer's exact-artist discography. Deezer supplies authoritative album track metadata; each track is matched to an exact artist/title YouTube result for playback and downloads. Cached track metadata contains no audio files. The service endpoints are undocumented and may change; catalog refresh is available from the artist page.
-- Provider endpoints can break; swap them in `data/convert/ProviderConfig.kt`.
-- Search history, downloads, playlists, and favorites use Room DB v5 with migrations from v1–v4.
-- Run `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug` to execute unit tests and build the debug APK.
+## 🙏 Credits & Tech Stack
+
+- **[Kotlin](https://kotlinlang.org/)** & **[Jetpack Compose](https://developer.android.com/compose)** (Material 3)
+- **[AndroidX Media3 / ExoPlayer](https://developer.android.com/media/media3)** — playback, caching, and `MediaLibrarySession`
+- **[Room](https://developer.android.com/training/data-storage/room)** — local persistence (schema v5 with migrations)
+- **[NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)** — YouTube extraction fallback
+- **[Coil](https://coil-kt.github.io/coil/)** — image loading and caching
+- **[OkHttp](https://square.github.io/okhttp/)** — networking
+- **[Deezer Public API](https://developers.deezer.com/api)** — exact-artist discography, album tracklists, and genres
+- **[Invidious](https://invidious.io/)**, **[Cobalt](https://cobalt.tools/)**, and **Vevioz** — audio resolution fallbacks
+- **[Plus Jakarta Sans](https://fonts.google.com/specimen/Plus+Jakarta+Sans)** — bundled UI typeface
+
+---
+
+## 📄 Notes
+
+- This is a personal sideloaded project — no Play Store listing, no telemetry, no accounts.
+- Provider endpoints can be customized in `app/src/main/java/com/openspotify/app/data/convert/ProviderConfig.kt`.
+- See `AGENTS.md` for architecture conventions and validation commands.
