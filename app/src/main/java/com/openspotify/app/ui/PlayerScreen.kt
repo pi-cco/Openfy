@@ -20,6 +20,7 @@ import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -73,6 +74,7 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,6 +82,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -166,6 +169,7 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
     LaunchedEffect(current?.id) { vm.loadArtwork(current) }
 
     var showOptionsSheet by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showAddToPlaylist by remember { mutableStateOf(false) }
     var showSleepSheet by remember { mutableStateOf(false) }
@@ -356,9 +360,39 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
             ) {
                 Spacer(Modifier.height(14.dp))
 
-                // Hero artwork with diffused shadow & spring play/pause scale
+                // Hero artwork with diffused shadow, spring play/pause scale & horizontal swipe to change track
+                val swipeThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
+                var artworkDragX by remember(current.id) { mutableFloatStateOf(0f) }
+                val animatedArtworkOffsetX by animateFloatAsState(
+                    targetValue = artworkDragX,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "player-art-swipe-x"
+                )
                 Box(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(current.id) {
+                            var totalDrag = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { totalDrag = 0f },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    totalDrag += dragAmount
+                                    artworkDragX = (totalDrag * 0.45f).coerceIn(-160f, 160f)
+                                },
+                                onDragEnd = {
+                                    when {
+                                        totalDrag <= -swipeThresholdPx -> PlayerController.next()
+                                        totalDrag >= swipeThresholdPx -> PlayerController.previous()
+                                    }
+                                    totalDrag = 0f
+                                    artworkDragX = 0f
+                                },
+                                onDragCancel = {
+                                    totalDrag = 0f
+                                    artworkDragX = 0f
+                                }
+                            )
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     AnimatedContent(
@@ -376,6 +410,7 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
                                 .widthIn(max = 420.dp)
                                 .aspectRatio(1f)
                                 .graphicsLayer {
+                                    translationX = animatedArtworkOffsetX
                                     scaleX = artworkScale
                                     scaleY = artworkScale
                                 }
@@ -833,8 +868,43 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
                     ) { PlayerController.toggleRecommendationScope() }
                 )
                 add(SheetAction("Settings", Icons.Rounded.Settings) { vm.setShowSettings(true) })
+                if (current?.localPath != null) {
+                    add(
+                        SheetAction(
+                            label = "Delete from device",
+                            icon = Icons.Rounded.Delete,
+                            destructive = true
+                        ) { showDeleteConfirm = true }
+                    )
+                }
             },
             onDismiss = { showOptionsSheet = false }
+        )
+    }
+
+    if (showDeleteConfirm && current != null) {
+        val targetTrack = current
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = OpenfyColors.ElevatedSurface,
+            title = { Text("Delete \"${targetTrack.displayTitle}\"?", color = OpenfyColors.TextPrimary) },
+            text = {
+                Text(
+                    "This removes the downloaded audio file from your device and skips to the next song.",
+                    color = OpenfyColors.TextSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteConfirm = false
+                    vm.deleteCurrentTrack(targetTrack)
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("Cancel", color = OpenfyColors.TextPrimary)
+                }
+            }
         )
     }
 
