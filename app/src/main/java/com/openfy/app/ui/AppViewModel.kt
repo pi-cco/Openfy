@@ -37,6 +37,7 @@ import com.openfy.app.data.importer.LibraryMigrationDialogState
 import com.openfy.app.data.importer.LibraryMigrationPlan
 import com.openfy.app.data.importer.UrlImportOutcome
 import com.openfy.app.data.legal.LegalNoticePolicy
+import com.openfy.app.data.support.StarPromptPolicy
 import com.openfy.app.data.library.LibrarySortOrder
 import com.openfy.app.data.lyrics.LyricsRepository
 import com.openfy.app.data.metadata.MetadataEnricher
@@ -124,6 +125,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs: SharedPreferences = app.getSharedPreferences("player_prefs", Context.MODE_PRIVATE)
     private val libraryPrefs: SharedPreferences = app.getSharedPreferences("library_prefs", Context.MODE_PRIVATE)
     private val legalPrefs: SharedPreferences = app.getSharedPreferences(LegalNoticePolicy.PREFS_NAME, Context.MODE_PRIVATE)
+    private val supportPrefs: SharedPreferences = app.getSharedPreferences(StarPromptPolicy.PREFS_NAME, Context.MODE_PRIVATE)
     private val db = (app as OpenfyApp).database
     private val dao = db.downloadedTrackDao()
     private val historyDao = db.searchHistoryDao()
@@ -180,6 +182,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val importUiState: StateFlow<ImportPlaylistUiState> = _importUiState
     private val _showImportTip = MutableStateFlow(false)
     val showImportTip: StateFlow<Boolean> = _showImportTip
+    private val _showStarPrompt = MutableStateFlow(false)
+    val showStarPrompt: StateFlow<Boolean> = _showStarPrompt
     private val _migrationDialogState = MutableStateFlow<LibraryMigrationDialogState>(LibraryMigrationDialogState.Hidden)
     val migrationDialogState: StateFlow<LibraryMigrationDialogState> = _migrationDialogState
     private val _trackFileSizes = MutableStateFlow<Map<String, Long>>(emptyMap())
@@ -489,6 +493,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        StarPromptPolicy.recordLaunch(supportPrefs, System.currentTimeMillis())
         refreshStorageStats()
         updateManager.cleanupOldUpdates()
         updateManager.resumePendingInstallIfAllowed()
@@ -2700,6 +2705,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         importJob = null
         _showImportSheet.value = false
         _importUiState.value = ImportPlaylistUiState()
+        maybeShowStarPrompt()
     }
 
     fun clearImportState() {
@@ -2804,7 +2810,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun maybeShowImportFeatureTip() {
-        if (libraryPrefs.getBoolean(KEY_IMPORT_TIP_SEEN, false)) return
+        if (libraryPrefs.getBoolean(KEY_IMPORT_TIP_SEEN, false)) {
+            maybeShowStarPrompt()
+            return
+        }
         if (_migrationDialogState.value !is LibraryMigrationDialogState.Hidden) return
         _showImportTip.value = true
     }
@@ -2814,7 +2823,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _showImportTip.value = false
         if (openImportSheet) {
             _showImportSheet.value = true
+        } else {
+            maybeShowStarPrompt()
         }
+    }
+
+    fun dismissStarPrompt() {
+        StarPromptPolicy.markDone(supportPrefs)
+        _showStarPrompt.value = false
+    }
+
+    fun openGitHubRepo() {
+        StarPromptPolicy.markDone(supportPrefs)
+        _showStarPrompt.value = false
+        val intent = android.content.Intent(
+            android.content.Intent.ACTION_VIEW,
+            android.net.Uri.parse("https://github.com/${com.openfy.app.BuildConfig.GITHUB_OWNER}/${com.openfy.app.BuildConfig.GITHUB_REPO}")
+        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { getApplication<Application>().startActivity(intent) }
+            .onFailure {
+                _messageIsError.value = true
+                _message.value = "Could not open GitHub."
+            }
+    }
+
+    private fun maybeShowStarPrompt() {
+        if (_showLegalNotice.value) return
+        if (_showImportTip.value) return
+        if (_migrationDialogState.value !is LibraryMigrationDialogState.Hidden) return
+        if (_showImportSheet.value) return
+        _showStarPrompt.value = StarPromptPolicy.shouldShow(supportPrefs, System.currentTimeMillis())
     }
 
     fun scanDeviceForLibraryExports() {
@@ -2874,11 +2912,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun declineLibraryMigration() {
         viewModelScope.launch(Dispatchers.IO) { importRepository.declineMigration() }
         _migrationDialogState.value = LibraryMigrationDialogState.Hidden
+        maybeShowStarPrompt()
     }
 
     fun dismissPendingMigration() {
         viewModelScope.launch(Dispatchers.IO) { importRepository.dismissPendingCheckpoint() }
         _migrationDialogState.value = LibraryMigrationDialogState.Hidden
+        maybeShowStarPrompt()
     }
 
     fun cancelLibraryMigration() {
@@ -2889,6 +2929,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearMigrationDialog() {
         _migrationDialogState.value = LibraryMigrationDialogState.Hidden
+        maybeShowStarPrompt()
     }
 
     // ---------------- In-App Auto-Updater ----------------

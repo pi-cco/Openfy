@@ -127,6 +127,7 @@ private fun AppShell(onExit: () -> Unit) {
     val showImportSheet by vm.showImportSheet.collectAsState()
     val importUiState by vm.importUiState.collectAsState()
     val showImportTip by vm.showImportTip.collectAsState()
+    val showStarPrompt by vm.showStarPrompt.collectAsState()
     val offlineOnly by vm.offlineOnly.collectAsState()
     val migrationDialogState by vm.migrationDialogState.collectAsState()
     val updateState by vm.updateState.collectAsState()
@@ -322,6 +323,42 @@ private fun AppShell(onExit: () -> Unit) {
         onCancelMigration = vm::cancelLibraryMigration,
         onDone = vm::clearMigrationDialog
     )
+    if (showStarPrompt && !showImportTip && migrationDialogState is LibraryMigrationDialogState.Hidden && !showImportSheet) {
+        OpenfyModalSheet(onDismissRequest = { vm.dismissStarPrompt() }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+            ) {
+                Spacer(Modifier.height(6.dp))
+                androidx.compose.material3.Text(
+                    text = "Enjoying Openfy?",
+                    style = androidx.compose.material3.MaterialTheme.typography.headlineSmall,
+                    color = OpenfyColors.TextPrimary
+                )
+                Spacer(Modifier.height(10.dp))
+                androidx.compose.material3.Text(
+                    text = "Openfy is a free, independent project. If it's useful to you, starring the GitHub repo helps others find it.",
+                    style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                    color = OpenfyColors.TextSecondary
+                )
+                Spacer(Modifier.height(18.dp))
+                OpenfyPrimaryPillButton(
+                    text = "Star on GitHub",
+                    onClick = { vm.openGitHubRepo() },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                OpenfyTonalPillButton(
+                    text = "Not now",
+                    onClick = { vm.dismissStarPrompt() },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
     if (showImportTip && migrationDialogState is LibraryMigrationDialogState.Hidden && !showImportSheet) {
         OpenfyModalSheet(onDismissRequest = { vm.dismissImportFeatureTip() }) {
             Column(
