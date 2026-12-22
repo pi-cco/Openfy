@@ -15,5 +15,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "OpenSpotify"
+rootProject.name = "Openfy"
 include(":app")

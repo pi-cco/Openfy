@@ -2,7 +2,7 @@
 
 # ⛵ Openfy
 
-**A personal, offline-first Android music player inspired by Spotify's flow.**  
+**A personal, offline-first Android music player.**  
 No ads. No subscriptions. No social clutter. Just your music.
 
 ![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=flat-square&logo=android&logoColor=white)
@@ -13,14 +13,14 @@ No ads. No subscriptions. No social clutter. Just your music.
 
 </div>
 
-> **Legal note:** Openfy is intended for **copyright-free content only**. Search, metadata, and stream resolution rely on third-party/undocumented endpoints that can change or rate-limit without notice.
+> **Important:** Openfy is intended only for content you own or are legally permitted to access, play, and store. You alone are responsible for your use of the app. Read the [Legal & responsible use](#legal--responsible-use) section before using it, and acknowledge it on first launch.
 
 ---
 
 ## ✨ Features
 
 ### 🎨 Design & Experience
-- **Spotify-inspired dark UI** with bundled **Plus Jakarta Sans** typography, edge-to-edge transparent headers, and smooth animations.
+- **Modern dark UI** with bundled **Plus Jakarta Sans** typography, edge-to-edge transparent headers, and smooth animations.
 - **Dynamic artwork theming** — accents on the mini player, full player, lyrics card, and album/genre sheets adapt to the current cover art.
 - **Floating mini player** with animated equalizer indicator, favorite, quick download, play/pause, and **horizontal swipe** to skip tracks. Stale playback errors clear automatically once playback resumes.
 - **Full-screen player** with **swipe left/right on the artwork** to change tracks, swipe down to dismiss, interactive synced lyrics (tap any line to seek, full-screen view, copy), and **Delete from device** inside the 3-dots menu.
@@ -51,13 +51,13 @@ No ads. No subscriptions. No social clutter. Just your music.
 - **GitHub Releases auto-updater** — checks stable releases asynchronously on startup (respecting Offline only and configurable in **Settings → APP UPDATES**), shows changelog and download progress, verifies APK size, SHA-256 digest, package ID, and signing key compatibility, and hands off to Android's package installer via `FileProvider`.
 
 ### 🔍 Search & Low-Data Discovery
-- **YouTube & YouTube Music search** without an official API key, upload-age filtering, long-press multi-select, and direct artist navigation.
+- **Online video catalog search** without an official API key, upload-age filtering, long-press multi-select, and direct artist navigation.
 - **Clear connection feedback** — search, artist refresh, and downloads pre-check connectivity and show a readable error instead of silently returning empty results.
 - **Complete song metadata** — search results and downloads fill in missing duration, album, genre, and artwork from open metadata APIs; collection cards avoid duplicated labels like `Album · Album`.
 - **Instant clear** — clearing the search bar cancels in-flight requests and jumps right back to **Recent searches**, **Discover for you**, and **Browse all**.
 - **Discover for you** — personalized discovery cards computed locally from your play counts, favorites, and recency (zero extra network calls).
 - **Live-cached genres** — real genres fetched from Deezer and cached for 7 days (skipped automatically in **Offline only** or **Low data** mode).
-- **Fast Deezer album preview** — non-downloaded Deezer albums show their tracklist in **1 request**, resolving exact YouTube artist+title matches lazily right before playback or download.
+- **Fast Deezer album preview** - non-downloaded Deezer albums show their tracklist in **1 request**, resolving exact artist+title matches on the video catalog lazily right before playback or download.
 
 ### 💾 Downloads & Storage
 - **Choose your storage location** in **Settings → DATA & DOWNLOADS → Download location** (**Internal storage** or **SD card** with live free space, zero extra storage permissions).
@@ -70,11 +70,27 @@ No ads. No subscriptions. No social clutter. Just your music.
 
 ## 🏗 Audio Pipeline
 
-1. **Search:** InnerTube (YouTube Music) with parallel category queries and NewPipeExtractor fallback.
+1. **Search:** InnerTube (online music/video catalog) with parallel category queries and NewPipeExtractor fallback.
 2. **Metadata & Discography:** Deezer API (exact-artist discography, album tracklists, genres) cached locally for 7 days.
 3. **Resolve:** NewPipe direct audio stream with fast reachability probe and audio-only HLS VOD fallback, followed by Invidious and online converter fallbacks with automatic one-shot playback error recovery.
 4. **Stream & Cache:** Streamed via Media3 ExoPlayer (with HLS support) and cached in `cacheDir` (local downloaded files bypass the stream cache).
-5. **Download:** Saved in its native audio container (`.m4a`, `.webm`, `.ogg`, or `.mp3`) inside the app-owned Music directory (`Android/data/com.openspotify.app/files/Music/OpenSpotify`) on Internal storage or your SD card.
+5. **Download:** Saved in its native audio container (`.m4a`, `.webm`, `.ogg`, or `.mp3`) inside the app-owned Music directory (`Android/data/com.openfy.app/files/Music/Openfy`) on Internal storage or your SD card.
+
+---
+
+---
+
+## Legal & Responsible Use
+
+**Read this carefully before installing or opening Openfy. The app requires you to acknowledge this notice on first launch.**
+
+1. **No affiliation or endorsement.** Openfy is an independent, personal, sideloaded project. It is **not** affiliated with, approved by, sponsored by, or endorsed by Spotify AB, Google/YouTube, Deezer, or any other music platform or rights holder. All product names and trademarks mentioned in this project belong to their respective owners; they are used solely to describe supported playlist import sources and underlying open-source tooling.
+2. **Authorized content only.** Openfy is designed for **copyright-free, public-domain, owned, or otherwise explicitly authorized content** (for example, your own recordings, licensed material, or music you have permission from the rights holder to access, copy, and store). You must determine whether you have the right to stream or download each item before using it.
+3. **No authorization for copyrighted material.** Openfy grants **no license, permission, or authorization** to access, stream, extract, convert, or download copyrighted, paywalled, or restricted works. Circumventing access controls, DRM, or platform restrictions, or reproducing/distributing copyrighted music without permission, may violate copyright law, anti-circumvention laws, and the terms of service of third-party platforms.
+4. **Full responsibility rests with you; all responsibility is declined.** **Any** use of Openfy is **solely and entirely your responsibility**, including everything you search for, stream, import, convert, download, store, share, or play, and all legal, financial, and other consequences of that use. Any claims, fines, account actions, or penalties arising from inappropriate or infringing use are yours alone. The developer **declines all responsibility and liability** for any use of the app and provides it strictly "as is", without warranties of any kind.
+5. **Import scope.** Playlist imports use only links or export files you explicitly provide, and never read private app data of other installed apps.
+6. **Third-party endpoints.** Search, metadata, and audio resolution use third-party, community, or undocumented endpoints (such as InnerTube, NewPipeExtractor, Deezer, Invidious, and online converters). They can change, rate-limit, return incomplete data, or stop working without notice; availability and accuracy are not guaranteed. Review the terms of service of any service you choose to access.
+7. **Your choice.** If you do not agree with this notice, do not accept it, exit the app, and uninstall it. The notice is also available anytime in **Settings -> LEGAL -> Legal & responsible use**.
 
 ---
 
@@ -113,7 +129,7 @@ You can also trigger it manually from **Actions → Release → Run workflow**.
 - **[Kotlin](https://kotlinlang.org/)** & **[Jetpack Compose](https://developer.android.com/compose)** (Material 3)
 - **[AndroidX Media3 / ExoPlayer](https://developer.android.com/media/media3)** — playback, caching, and `MediaLibrarySession`
 - **[Room](https://developer.android.com/training/data-storage/room)** — local persistence (schema v5 with migrations)
-- **[NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)** — YouTube extraction fallback
+- **[NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)** - online video/audio extraction fallback
 - **[Coil](https://coil-kt.github.io/coil/)** — image loading and caching
 - **[OkHttp](https://square.github.io/okhttp/)** — networking
 - **[Deezer Public API](https://developers.deezer.com/api)** — exact-artist discography, album tracklists, and genres
@@ -125,5 +141,5 @@ You can also trigger it manually from **Actions → Release → Run workflow**.
 ## 📄 Notes
 
 - This is a personal sideloaded project — no Play Store listing, no telemetry, no accounts.
-- Provider endpoints can be customized in `app/src/main/java/com/openspotify/app/data/convert/ProviderConfig.kt`.
+- Provider endpoints can be customized in `app/src/main/java/com/openfy/app/data/convert/ProviderConfig.kt`.
 - See `AGENTS.md` for architecture conventions and validation commands.

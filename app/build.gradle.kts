@@ -1,15 +1,39 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("com.google.devtools.ksp")
 }
 
+// Shared signing key for both debug and release builds so every update keeps the same
+// certificate (and therefore preserves installed app data). Environment variables take
+// precedence over the local, untracked signing/keystore.properties file (used in CI).
+val signingProperties = Properties().apply {
+    val propsFile = rootProject.file("signing/keystore.properties")
+    if (propsFile.exists()) propsFile.inputStream().use { load(it) }
+}
+fun signingValue(propertyKey: String, envKey: String): String? =
+    System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: signingProperties.getProperty(propertyKey)?.takeIf { it.isNotBlank() }
+
+val signingStoreFile = signingValue("storeFile", "OPENFY_KEYSTORE_FILE")
+val signingStorePassword = signingValue("storePassword", "OPENFY_KEYSTORE_PASSWORD")
+val signingKeyAlias = signingValue("keyAlias", "OPENFY_KEY_ALIAS")
+val signingKeyPassword = signingValue("keyPassword", "OPENFY_KEY_PASSWORD")
+val hasSharedSigning = listOf(
+    signingStoreFile,
+    signingStorePassword,
+    signingKeyAlias,
+    signingKeyPassword
+).all { !it.isNullOrBlank() }
+
 android {
-    namespace = "com.openspotify.app"
+    namespace = "com.openfy.app"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.openspotify.app"
+        applicationId = "com.openfy.app"
         minSdk = 26
         targetSdk = 34
         versionCode = 5
@@ -19,10 +43,31 @@ android {
         buildConfigField("String", "GITHUB_REPO", "\"Openfy\"")
     }
 
+    signingConfigs {
+        if (hasSharedSigning) {
+            create("openfy") {
+                storeFile = rootProject.file(signingStoreFile!!)
+                storePassword = signingStorePassword
+                keyAlias = signingKeyAlias
+                keyPassword = signingKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (hasSharedSigning) {
+                signingConfig = signingConfigs.getByName("openfy")
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (hasSharedSigning) {
+                signingConfig = signingConfigs.getByName("openfy")
+            }
         }
     }
 
