@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.openspotify.app.OpenSpotifyApp
@@ -20,47 +21,63 @@ import com.openspotify.app.data.db.PlaylistEntity
 import com.openspotify.app.data.db.PlaylistSummary
 import com.openspotify.app.data.db.PlaylistTrackEntity
 import com.openspotify.app.data.db.SearchHistoryEntity
-import com.openspotify.app.data.library.LibrarySortOrder
 import com.openspotify.app.data.download.DownloadManager
 import com.openspotify.app.data.download.DownloadQueueManager
 import com.openspotify.app.data.download.DownloadStorageKind
 import com.openspotify.app.data.download.DownloadStoragePolicy
 import com.openspotify.app.data.download.StorageOption
+import com.openspotify.app.data.importer.DeferredTrackResolutionPolicy
+import com.openspotify.app.data.importer.ImportPlaylistUiState
+import com.openspotify.app.data.importer.ImportedTrackMatchPolicy
+import com.openspotify.app.data.importer.MigrationProgress
+import com.openspotify.app.data.importer.MigrationPromptState
+import com.openspotify.app.data.importer.PlaylistImportRepository
+import com.openspotify.app.data.importer.SpotifyMigrationDialogState
+import com.openspotify.app.data.importer.SpotifyMigrationPlan
+import com.openspotify.app.data.importer.UrlImportOutcome
+import com.openspotify.app.data.library.LibrarySortOrder
 import com.openspotify.app.data.lyrics.LyricsRepository
 import com.openspotify.app.data.metadata.MetadataEnricher
+import com.openspotify.app.data.model.CollectionKind
 import com.openspotify.app.data.model.DataSaverMode
 import com.openspotify.app.data.model.DownloadNetworkMode
 import com.openspotify.app.data.model.DownloadQuality
 import com.openspotify.app.data.model.DownloadQueueItem
 import com.openspotify.app.data.model.DuplicateChoice
 import com.openspotify.app.data.model.DuplicateDownloadPolicy
-import com.openspotify.app.data.model.CollectionKind
 import com.openspotify.app.data.model.LyricLine
 import com.openspotify.app.data.model.RecommendationScope
 import com.openspotify.app.data.model.SearchCollection
 import com.openspotify.app.data.model.SearchItem
 import com.openspotify.app.data.model.StreamingQuality
 import com.openspotify.app.data.model.Track
-import com.openspotify.app.data.search.InnertubeSearchProvider
 import com.openspotify.app.data.search.CollectionTrackMetadataStore
 import com.openspotify.app.data.search.CollectionTrackSnapshot
 import com.openspotify.app.data.search.DeezerGenreCache
 import com.openspotify.app.data.search.DiscoveryCard
 import com.openspotify.app.data.search.DiscoveryPolicy
+import com.openspotify.app.data.search.InnertubeSearchProvider
 import com.openspotify.app.data.search.SearchProvider
+import com.openspotify.app.data.update.AppRelease
+import com.openspotify.app.data.update.AppUpdateManager
+import com.openspotify.app.data.update.UpdateUiState
+import com.openspotify.app.player.OnlineCollectionPlaybackPolicy
 import com.openspotify.app.player.PlaybackCache
 import com.openspotify.app.player.PlaybackModePolicy
-import com.openspotify.app.player.PlayerController
 import com.openspotify.app.player.PlaybackRequestGate
-import com.openspotify.app.player.OnlineCollectionPlaybackPolicy
+import com.openspotify.app.player.PlayerController
+import com.openspotify.app.player.PlayerRecoveryPolicy
 import com.openspotify.app.player.QueueReorderPolicy
 import com.openspotify.app.player.StreamPreloadPolicy
-import kotlinx.coroutines.channels.Channel
+import androidx.media3.common.PlaybackException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -76,7 +93,6 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.Dispatchers
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -123,18 +139,47 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val downloads = DownloadManager(app.applicationContext)
     private val metadata = MetadataEnricher()
     private val lyricsRepo = LyricsRepository()
+    private val importRepository = PlaylistImportRepository(
+        context = app.applicationContext,
+        playlistDao = playlistDao,
+        favoriteDao = favoriteDao,
+        downloadedDao = dao
+    )
+    private val updateManager = AppUpdateManager(app.applicationContext, viewModelScope)
     private val playbackRequestGate = PlaybackRequestGate()
     private var playRequestJob: Job? = null
+    private var recoveryRequestId = -1L
+    private var recoveryAttempts = 0
     private val streamPreloadQueue = Channel<Track>(capacity = 12)
     private val scheduledStreamPreloads = mutableSetOf<String>()
     private var activeOnlineCollectionTracks: List<Track> = emptyList()
     private val artistArtworkRequests = mutableSetOf<String>()
+    private val failedArtistArtworks = mutableSetOf<String>()
     private val artistAlbumCatalogRequests = mutableSetOf<String>()
     private val playlistMutationMutex = Mutex()
+    private val globalShuffleMutex = Mutex()
     private var artworkJob: Job? = null
     private var loadedArtworkTrackId: String? = null
     private var lyricsJob: Job? = null
     private var loadedLyricsTrackId: String? = null
+    private var importJob: Job? = null
+    private var migrationJob: Job? = null
+    private var firstLaunchMigrationChecked = false
+    private var startupUpdateChecked = false
+
+    private val _showImportSheet = MutableStateFlow(false)
+    val showImportSheet: StateFlow<Boolean> = _showImportSheet
+    private val _importUiState = MutableStateFlow(ImportPlaylistUiState())
+    val importUiState: StateFlow<ImportPlaylistUiState> = _importUiState
+    private val _migrationDialogState = MutableStateFlow<SpotifyMigrationDialogState>(SpotifyMigrationDialogState.Hidden)
+    val migrationDialogState: StateFlow<SpotifyMigrationDialogState> = _migrationDialogState
+    private val _trackFileSizes = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val trackFileSizes: StateFlow<Map<String, Long>> = _trackFileSizes
+
+    val updateState: StateFlow<UpdateUiState> = updateManager.state
+    val autoCheckUpdates: StateFlow<Boolean> = updateManager.autoCheckEnabled
+    val lastUpdateCheckAtMs: StateFlow<Long> = updateManager.lastCheckedAtMs
+    val installedVersionName: String get() = updateManager.installedVersionName
 
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query
@@ -241,19 +286,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val downloadQueue: StateFlow<List<DownloadQueueItem>> = DownloadQueueManager.queue
 
     val artists: Flow<List<LibraryGroup>> = library.map { list ->
-        list.groupBy { it.artist.ifBlank { "Unknown artist" } }
-            .map { (name, tracks) -> LibraryGroup(name, tracks.firstOrNull()?.thumbnailUrl, tracks.sortedByDescending { it.addedAt }) }
-            .sortedBy { it.name.lowercase() }
+        list.groupBy { it.artist.trim().ifBlank { "Unknown artist" }.lowercase(Locale.ROOT) }
+            .values
+            .map { tracks ->
+                val name = tracks.firstOrNull { it.artist.isNotBlank() }?.artist?.trim() ?: "Unknown artist"
+                LibraryGroup(name, tracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl, tracks.sortedByDescending { it.addedAt })
+            }
+            .sortedBy { it.name.lowercase(Locale.ROOT) }
     }
     val albums: Flow<List<LibraryGroup>> = library.map { list ->
-        list.groupBy { it.album.ifBlank { "Unknown album" } }
-            .map { (name, tracks) -> LibraryGroup(name, tracks.firstOrNull()?.thumbnailUrl, tracks.sortedByDescending { it.addedAt }) }
-            .sortedBy { it.name.lowercase() }
+        list.groupBy { it.album.trim().ifBlank { "Unknown album" }.lowercase(Locale.ROOT) }
+            .values
+            .map { tracks ->
+                val name = tracks.firstOrNull { it.album.isNotBlank() }?.album?.trim() ?: "Unknown album"
+                LibraryGroup(name, tracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl, tracks.sortedByDescending { it.addedAt })
+            }
+            .sortedBy { it.name.lowercase(Locale.ROOT) }
     }
     val genres: Flow<List<LibraryGroup>> = library.map { list ->
-        list.groupBy { it.genre.ifBlank { "Uncategorized" } }
-            .map { (name, tracks) -> LibraryGroup(name, tracks.firstOrNull()?.thumbnailUrl, tracks.sortedByDescending { it.addedAt }) }
-            .sortedBy { it.name.lowercase() }
+        list.groupBy { it.genre.trim().ifBlank { "Uncategorized" }.lowercase(Locale.ROOT) }
+            .values
+            .map { tracks ->
+                val name = tracks.firstOrNull { it.genre.isNotBlank() }?.genre?.trim() ?: "Uncategorized"
+                LibraryGroup(name, tracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl, tracks.sortedByDescending { it.addedAt })
+            }
+            .sortedBy { it.name.lowercase(Locale.ROOT) }
     }
 
     private var searchJob: Job? = null
@@ -302,8 +359,130 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         globalShufflePool = emptyList()
     }
 
+    private val trackPlayedHandler: (Track) -> Unit = { track ->
+        viewModelScope.launch(Dispatchers.IO) { dao.markPlayed(track.id) }
+        val session = radioSession
+        if (session != null) {
+            val position = session.tracks.indexOfFirst { it.id == track.id }
+            if (position >= 0) {
+                session.played += track.id
+                session.position = position
+            } else {
+                radioSession = null
+            }
+        }
+        if (PlayerController.globalShuffle.value) {
+            globalShufflePrepJob?.cancel()
+            globalShufflePrepJob = viewModelScope.launch { ensureGlobalShuffleNext(track) }
+        }
+    }
+
+    private val nextRequestedHandler: (Track) -> Unit = { track ->
+        val request = playbackRequestGate.begin()
+        playRequestJob?.cancel()
+        playRequestJob = viewModelScope.launch { playSmartNext(request, track) }
+    }
+
+    private val resumeRequestedHandler: (Track) -> Unit = { track ->
+        val request = playbackRequestGate.begin()
+        playRequestJob?.cancel()
+        PlayerController.clearError()
+        PlayerController.setResolving(true)
+        playRequestJob = viewModelScope.launch {
+            try {
+                val playable = resolveDeferredTrack(track) ?: track
+                val resolved = resolveTrackStream(playable, forceRefresh = true)
+                playbackRequestGate.runIfLatest(request) {
+                    if (resolved == null) {
+                        val err = "Could not resume this song. Check your connection or download it."
+                        _messageIsError.value = true
+                        _message.value = err
+                        PlayerController.reportError(err)
+                    } else {
+                        recoveryRequestId = request
+                        recoveryAttempts = 0
+                        val mimes = resolved.second?.let { mapOf(playable.id to it) }.orEmpty()
+                        PlayerController.playTracks(listOf(playable), mapOf(playable.id to resolved.first), mimeTypesById = mimes)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                playbackRequestGate.runIfLatest(request) {
+                    val err = e.message ?: "Could not resume this song."
+                    _messageIsError.value = true
+                    _message.value = err
+                    PlayerController.reportError(err)
+                }
+            } finally {
+                playbackRequestGate.runIfLatest(request) {
+                    PlayerController.setResolving(false)
+                }
+            }
+        }
+    }
+
+    private val playbackErrorHandler: (Track, PlaybackException) -> Unit = { track, error ->
+        val currentReq = playbackRequestGate.current()
+        if (recoveryRequestId != currentReq) {
+            recoveryRequestId = currentReq
+            recoveryAttempts = 0
+        }
+        val isLocal = !track.localPath.isNullOrBlank() && track.sourceUrl.isNullOrBlank()
+        if (PlayerRecoveryPolicy.shouldAttemptOnlineRecovery(
+                isLocalTrack = isLocal,
+                offlineOnly = _offlineOnly.value,
+                attemptsForRequest = recoveryAttempts,
+                errorCode = error.errorCode
+            )
+        ) {
+            recoveryAttempts++
+            val recoveryReq = playbackRequestGate.begin()
+            recoveryRequestId = recoveryReq
+            playRequestJob?.cancel()
+            PlayerController.clearError()
+            PlayerController.setResolving(true)
+            playRequestJob = viewModelScope.launch {
+                try {
+                    downloads.invalidateStreamCache(track.id)
+                    val playable = resolveDeferredTrack(track) ?: track
+                    val recovered = withContext(Dispatchers.IO) {
+                        downloads.resolveStream(playable, forceRefresh = true, preferFallback = true)
+                    }
+                    playbackRequestGate.runIfLatest(recoveryReq) {
+                        val mimes = recovered.mimeType?.let { mapOf(playable.id to it) }.orEmpty()
+                        PlayerController.playTracks(
+                            listOf(playable),
+                            mapOf(playable.id to recovered.url),
+                            mimeTypesById = mimes
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    playbackRequestGate.runIfLatest(recoveryReq) {
+                        val err = e.message ?: "Could not play this track."
+                        _messageIsError.value = true
+                        _message.value = err
+                        PlayerController.reportError(err)
+                    }
+                } finally {
+                    playbackRequestGate.runIfLatest(recoveryReq) {
+                        PlayerController.setResolving(false)
+                    }
+                }
+            }
+        } else {
+            val err = PlayerController.playbackError.value ?: error.message ?: "Could not play this track."
+            _messageIsError.value = true
+            _message.value = err
+        }
+    }
+
     init {
         refreshStorageStats()
+        updateManager.cleanupOldUpdates()
+        updateManager.resumePendingInstallIfAllowed()
         downloads.onStorageWarning = { warning ->
             viewModelScope.launch {
                 _messageIsError.value = true
@@ -320,10 +499,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             library.collect { tracks ->
+                val sizes = withContext(Dispatchers.IO) {
+                    tracks.associate { entity ->
+                        val size = runCatching {
+                            val file = File(entity.localPath)
+                            if (file.exists()) file.length().coerceAtLeast(0L) else 0L
+                        }.getOrDefault(0L)
+                        entity.id to size
+                    }
+                }
+                _trackFileSizes.value = sizes
                 tracks.asSequence()
                     .map { it.artist.trim() }
                     .filter { it.isNotBlank() }
-                    .distinctBy { it.lowercase() }
+                    .distinctBy { it.lowercase(Locale.ROOT) }
                     .forEach(::preloadArtistArtwork)
             }
         }
@@ -331,7 +520,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             viewModelScope.launch {
                 for (track in streamPreloadQueue) {
                     try {
-                        if (StreamPreloadPolicy.shouldPreload(
+                        if (!DeferredTrackResolutionPolicy.requiresResolution(track) &&
+                            StreamPreloadPolicy.shouldPreload(
                                 dataSaverActive = isDataSaverActive(),
                                 offlineOnly = _offlineOnly.value,
                                 downloaded = false
@@ -349,52 +539,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        PlayerController.onTrackPlayed = { track ->
-            viewModelScope.launch(Dispatchers.IO) { dao.markPlayed(track.id) }
-            val session = radioSession
-            if (session != null) {
-                val position = session.tracks.indexOfFirst { it.id == track.id }
-                if (position >= 0) {
-                    session.played += track.id
-                    session.position = position
-                } else {
-                    radioSession = null
-                }
-            }
-            if (PlayerController.globalShuffle.value) {
-                globalShufflePrepJob?.cancel()
-                globalShufflePrepJob = viewModelScope.launch { ensureGlobalShuffleNext(track) }
-            }
-        }
-        PlayerController.onNextRequested = { track ->
-            val request = playbackRequestGate.begin()
-            playRequestJob?.cancel()
-            playRequestJob = viewModelScope.launch { playSmartNext(request, track) }
-        }
-        PlayerController.onResumeRequested = { track ->
-            val request = playbackRequestGate.begin()
-            playRequestJob?.cancel()
-            playRequestJob = viewModelScope.launch {
-                try {
-                    val uri = resolveTrackUri(track)
-                    playbackRequestGate.runIfLatest(request) {
-                        if (uri == null) {
-                            _messageIsError.value = true
-                            _message.value = "Could not resume this song. Check your connection or download it."
-                        } else {
-                            PlayerController.playTracks(listOf(track), mapOf(track.id to uri))
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    playbackRequestGate.runIfLatest(request) {
-                        _messageIsError.value = true
-                        _message.value = e.message ?: "Could not resume this song."
-                    }
-                }
-            }
-        }
+        PlayerController.onTrackPlayed = trackPlayedHandler
+        PlayerController.onNextRequested = nextRequestedHandler
+        PlayerController.onResumeRequested = resumeRequestedHandler
+        PlayerController.onPlaybackError = playbackErrorHandler
+    }
+
+    override fun onCleared() {
+        if (PlayerController.onTrackPlayed === trackPlayedHandler) PlayerController.onTrackPlayed = null
+        if (PlayerController.onNextRequested === nextRequestedHandler) PlayerController.onNextRequested = null
+        if (PlayerController.onResumeRequested === resumeRequestedHandler) PlayerController.onResumeRequested = null
+        if (PlayerController.onPlaybackError === playbackErrorHandler) PlayerController.onPlaybackError = null
+        streamPreloadQueue.close()
+        super.onCleared()
     }
 
     // ---------------- Settings / search state ----------------
@@ -445,6 +602,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _offlineOnly.value = enabled
         prefs.edit().putBoolean(KEY_OFFLINE_ONLY, enabled).apply()
         if (!enabled) {
+            failedArtistArtworks.clear()
             if (_lyrics.value.lines.isEmpty()) loadedLyricsTrackId = null
             if (_playerArtwork.value == null) loadedArtworkTrackId = null
             viewModelScope.launch {
@@ -725,21 +883,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------- Playback ----------------
 
-    private fun isUnresolvedDeezerTrack(track: Track): Boolean =
-        track.id.startsWith("deezer-track:") || track.sourceUrl?.startsWith("https://api.deezer.com/album/") == true
-
-    private suspend fun resolveIfDeezer(track: Track): Track? {
-        if (!isUnresolvedDeezerTrack(track)) return track
-        return withContext(Dispatchers.IO) { searchProvider.resolve(track) }
+    private suspend fun resolveDeferredTrack(track: Track): Track? {
+        if (!DeferredTrackResolutionPolicy.requiresResolution(track)) return track
+        val resolved = withContext(Dispatchers.IO) { searchProvider.resolve(track) } ?: return null
+        if (DeferredTrackResolutionPolicy.isImportedTrack(track) && resolved.id != track.id) {
+            withContext(Dispatchers.IO) {
+                playlistDao.replaceResolvedTrack(
+                    oldTrackId = track.id,
+                    newTrackId = resolved.id,
+                    sourceUrl = resolved.sourceUrl,
+                    thumbnailUrl = resolved.thumbnailUrl ?: track.thumbnailUrl,
+                    durationSeconds = resolved.durationSeconds.takeIf { it > 0L } ?: track.durationSeconds,
+                    localPath = resolved.localPath
+                )
+                favoriteDao.replaceResolvedTrack(
+                    oldTrackId = track.id,
+                    newTrackId = resolved.id,
+                    sourceUrl = resolved.sourceUrl,
+                    thumbnailUrl = resolved.thumbnailUrl ?: track.thumbnailUrl,
+                    durationSeconds = resolved.durationSeconds.takeIf { it > 0L } ?: track.durationSeconds
+                )
+            }
+        }
+        return resolved
     }
 
     private suspend fun resolveCollectionPlayableTracks(tracks: List<Track>): List<Track> {
-        if (tracks.none(::isUnresolvedDeezerTrack)) return tracks
+        if (tracks.none(DeferredTrackResolutionPolicy::requiresResolution)) return tracks
         val semaphore = Semaphore(5)
         return coroutineScope {
             tracks.map { track ->
                 async(Dispatchers.IO) {
-                    if (!isUnresolvedDeezerTrack(track)) {
+                    if (!DeferredTrackResolutionPolicy.requiresResolution(track)) {
                         track
                     } else {
                         semaphore.withPermit {
@@ -763,14 +938,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // A single song must not inherit a stale artist/genre radio session.
         radioSession = null
         resetGlobalShuffle()
+        PlayerController.clearError()
+        PlayerController.setResolving(true)
         playRequestJob = viewModelScope.launch {
             try {
-                val path = track.localPath?.takeIf { File(it).exists() }
-                    ?: withContext(Dispatchers.IO) {
-                        dao.find(track.id)?.localPath?.takeIf { File(it).exists() }
-                    }
+                val path = withContext(Dispatchers.IO) {
+                    track.localPath?.takeIf { File(it).exists() }
+                        ?: dao.find(track.id)?.localPath?.takeIf { File(it).exists() }
+                        ?: findLocalByMetadata(track)?.localPath
+                }
                 if (path != null) {
                     playbackRequestGate.runIfLatest(request) {
+                        recoveryRequestId = request
+                        recoveryAttempts = 0
                         activeOnlineCollectionTracks = collectionTracks
                         PlayerController.setOnlineCollectionPlayback(collectionTracks.isNotEmpty())
                         PlayerController.playTracks(listOf(track), mapOf(track.id to path))
@@ -779,33 +959,65 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (_offlineOnly.value) {
                     playbackRequestGate.runIfLatest(request) {
+                        val err = "Offline only is on. Play downloaded songs only."
                         _messageIsError.value = true
-                        _message.value = "Offline only is on. Play downloaded songs only."
+                        _message.value = err
+                        PlayerController.reportError(err)
                     }
                     return@launch
                 }
-                val playableTrack = resolveIfDeezer(track)
+                val playableTrack = resolveDeferredTrack(track)
                 if (playableTrack == null) {
                     playbackRequestGate.runIfLatest(request) {
+                        val err = "Could not find an exact playable match for \"${track.displayTitle}\"."
                         _messageIsError.value = true
-                        _message.value = "Could not find an exact playable match for \"${track.displayTitle}\"."
+                        _message.value = err
+                        PlayerController.reportError(err)
                     }
                     return@launch
                 }
                 val resolved = withContext(Dispatchers.IO) { downloads.resolveStream(playableTrack) }
+                val updatedCollection = if (collectionTracks.isNotEmpty() && playableTrack.id != track.id) {
+                    collectionTracks.map { item -> if (item.id == track.id) playableTrack else item }
+                } else {
+                    collectionTracks
+                }
                 playbackRequestGate.runIfLatest(request) {
-                    activeOnlineCollectionTracks = collectionTracks
-                    PlayerController.setOnlineCollectionPlayback(collectionTracks.isNotEmpty())
-                    PlayerController.playTracks(listOf(playableTrack), mapOf(playableTrack.id to resolved.url))
+                    recoveryRequestId = request
+                    recoveryAttempts = 0
+                    activeOnlineCollectionTracks = updatedCollection
+                    PlayerController.setOnlineCollectionPlayback(updatedCollection.isNotEmpty())
+                    val mimes = resolved.mimeType?.let { mapOf(playableTrack.id to it) }.orEmpty()
+                    PlayerController.playTracks(
+                        listOf(playableTrack),
+                        mapOf(playableTrack.id to resolved.url),
+                        mimeTypesById = mimes
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 playbackRequestGate.runIfLatest(request) {
+                    val err = e.message ?: "Could not play track"
                     _messageIsError.value = true
-                    _message.value = e.message ?: "Could not play track"
+                    _message.value = err
+                    PlayerController.reportError(err)
+                }
+            } finally {
+                playbackRequestGate.runIfLatest(request) {
+                    PlayerController.setResolving(false)
                 }
             }
+        }
+    }
+
+    private suspend fun findLocalByMetadata(track: Track): DownloadedTrackEntity? {
+        val key = ImportedTrackMatchPolicy.normalizeKey(track.displayArtist, track.displayTitle)
+        if (key.isBlank()) return null
+        return dao.allOnce().firstOrNull { entity ->
+            entity.localPath.isNotBlank() &&
+                File(entity.localPath).exists() &&
+                ImportedTrackMatchPolicy.normalizeKey(entity.artist, entity.title) == key
         }
     }
 
@@ -816,6 +1028,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playRequestJob = null
         radioSession = null
         activeOnlineCollectionTracks = emptyList()
+        PlayerController.clearError()
+        PlayerController.setResolving(false)
         PlayerController.setOnlineCollectionPlayback(false)
         resetGlobalShuffle()
         val list = tracks.map { it.toTrack() }
@@ -846,46 +1060,164 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         tracks: List<Track>,
         shuffle: Boolean,
         startIndex: Int = 0,
-        preserveRadio: Boolean = false
+        preserveRadio: Boolean = false,
+        preserveShuffleState: Boolean = shuffle
     ) {
         if (tracks.isEmpty()) return
         val source = if (shuffle) shuffledWithoutRepeats(tracks) else tracks
         val start = startIndex.coerceIn(0, source.lastIndex)
+        PlayerController.clearError()
+        PlayerController.setResolving(true)
         try {
-            val locals = withContext(Dispatchers.IO) { dao.allOnce().associateBy { it.id } }
-            val localUris = locals.mapNotNull { (id, track) ->
-                track.localPath.takeIf { File(it).exists() }?.let { id to it }
-            }.toMap()
-            val paths = PlaybackModePolicy.resolveUris(
-                tracks = source,
-                localUris = localUris,
-                offlineOnly = _offlineOnly.value
-            ) { track ->
-                withContext(Dispatchers.IO) { downloads.resolveStream(track).url }
-            }
-            playbackRequestGate.runIfLatest(request) {
-                if (paths == null) {
-                    _messageIsError.value = true
-                    _message.value = "These songs are not downloaded."
-                } else {
-                    if (!preserveRadio) {
-                        radioSession = null
+            val locals = withContext(Dispatchers.IO) { dao.allOnce() }
+            val localById = mutableMapOf<String, String>()
+            val localByKey = mutableMapOf<String, DownloadedTrackEntity>()
+            withContext(Dispatchers.IO) {
+                locals.forEach { entity ->
+                    if (entity.localPath.isNotBlank() && File(entity.localPath).exists()) {
+                        localById[entity.id] = entity.localPath
+                        val key = ImportedTrackMatchPolicy.normalizeKey(entity.artist, entity.title)
+                        if (key.isNotBlank()) localByKey.putIfAbsent(key, entity)
                     }
-                    // Global shuffle is a mode: only an explicit radio play or the user turns it
-                    // off. Local shuffle must stay in sync with the order we are about to play.
+                }
+            }
+
+            // Fast-path: every track already has a local downloaded file (0 network calls).
+            val allLocalMapped = source.mapNotNull { track ->
+                val directLocal = localById[track.id]
+                if (directLocal != null) {
+                    track.copy(localPath = directLocal) to directLocal
+                } else {
+                    val matched = localByKey[ImportedTrackMatchPolicy.normalizeKey(track.displayArtist, track.displayTitle)]
+                    matched?.let { track.copy(id = it.id, localPath = it.localPath) to it.localPath }
+                }
+            }
+            if (allLocalMapped.size == source.size) {
+                val resolvedTracks = allLocalMapped.map { it.first }
+                val paths = allLocalMapped.associate { it.first.id to it.second }
+                playbackRequestGate.runIfLatest(request) {
+                    if (!preserveRadio) radioSession = null
                     resetGlobalShuffle()
                     activeOnlineCollectionTracks = emptyList()
                     PlayerController.setOnlineCollectionPlayback(false)
-                    PlayerController.setShuffle(shuffle)
-                    PlayerController.playTracks(source, paths, start)
+                    PlayerController.setShuffle(preserveShuffleState)
+                    recoveryRequestId = request
+                    recoveryAttempts = 0
+                    PlayerController.playTracks(resolvedTracks, paths, start)
+                }
+                return
+            }
+
+            if (_offlineOnly.value) {
+                if (allLocalMapped.isEmpty()) {
+                    playbackRequestGate.runIfLatest(request) {
+                        val err = "These songs are not downloaded."
+                        _messageIsError.value = true
+                        _message.value = err
+                        PlayerController.reportError(err)
+                    }
+                    return
+                }
+                val startTrackId = source[start].id
+                val resolvedTracks = allLocalMapped.map { it.first }
+                val paths = allLocalMapped.associate { it.first.id to it.second }
+                val localStart = resolvedTracks.indexOfFirst { it.id == startTrackId }.coerceAtLeast(0)
+                playbackRequestGate.runIfLatest(request) {
+                    if (!preserveRadio) radioSession = null
+                    resetGlobalShuffle()
+                    activeOnlineCollectionTracks = emptyList()
+                    PlayerController.setOnlineCollectionPlayback(false)
+                    PlayerController.setShuffle(preserveShuffleState)
+                    recoveryRequestId = request
+                    recoveryAttempts = 0
+                    PlayerController.playTracks(resolvedTracks, paths, localStart)
+                }
+                return
+            }
+
+            // Online / mixed playlists: resolve starting track + bounded initial window so large
+            // playlists start fast and a single unavailable video never aborts the whole playlist.
+            val windowLimit = 8
+            val windowedOrder = if (source.size <= windowLimit) {
+                source.indices.toList()
+            } else {
+                buildList {
+                    add(start)
+                    for (offset in 1 until windowLimit) {
+                        val nextIdx = start + offset
+                        if (nextIdx < source.size) add(nextIdx)
+                    }
+                }
+            }
+            val semaphore = Semaphore(4)
+            val resolvedEntries = coroutineScope {
+                windowedOrder.map { idx ->
+                    val raw = source[idx]
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            val directLocal = localById[raw.id]
+                            if (directLocal != null) {
+                                return@withPermit Triple(idx, raw.copy(localPath = directLocal), directLocal to (null as String?))
+                            }
+                            val matchedLocal = localByKey[ImportedTrackMatchPolicy.normalizeKey(raw.displayArtist, raw.displayTitle)]
+                            if (matchedLocal != null) {
+                                return@withPermit Triple(idx, raw.copy(id = matchedLocal.id, localPath = matchedLocal.localPath), matchedLocal.localPath to (null as String?))
+                            }
+                            try {
+                                val playable = resolveDeferredTrack(raw) ?: return@withPermit null
+                                val stream = downloads.resolveStream(playable)
+                                Triple(idx, playable, stream.url to stream.mimeType)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                    }
+                }.awaitAll().filterNotNull()
+            }
+
+            playbackRequestGate.runIfLatest(request) {
+                if (resolvedEntries.isEmpty()) {
+                    val err = "Could not play any songs from this list. Check your connection or download them."
+                    _messageIsError.value = true
+                    _message.value = err
+                    PlayerController.reportError(err)
+                } else {
+                    if (!preserveRadio) radioSession = null
+                    resetGlobalShuffle()
+                    val resolvedTracks = resolvedEntries.map { it.second }
+                    val paths = resolvedEntries.associate { it.second.id to it.third.first }
+                    val mimes = resolvedEntries.mapNotNull { entry ->
+                        entry.third.second?.let { entry.second.id to it }
+                    }.toMap()
+                    val resolvedStart = resolvedEntries.indexOfFirst { it.first == start }.coerceAtLeast(0)
+                    val remainingCollection = if (source.size > windowLimit) {
+                        val replacementByIdx = resolvedEntries.associate { it.first to it.second }
+                        source.mapIndexed { idx, item -> replacementByIdx[idx] ?: item }
+                    } else {
+                        emptyList()
+                    }
+                    activeOnlineCollectionTracks = remainingCollection
+                    PlayerController.setOnlineCollectionPlayback(remainingCollection.isNotEmpty())
+                    PlayerController.setShuffle(preserveShuffleState)
+                    recoveryRequestId = request
+                    recoveryAttempts = 0
+                    PlayerController.playTracks(resolvedTracks, paths, resolvedStart, mimeTypesById = mimes)
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             playbackRequestGate.runIfLatest(request) {
+                val err = e.message ?: "Could not start playback"
                 _messageIsError.value = true
-                _message.value = e.message ?: "Could not start playback"
+                _message.value = err
+                PlayerController.reportError(err)
+            }
+        } finally {
+            playbackRequestGate.runIfLatest(request) {
+                PlayerController.setResolving(false)
             }
         }
     }
@@ -918,7 +1250,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             source.indexOfFirst { it.id == startTrackId }.coerceAtLeast(0)
         }
-        startMixedPlayback(request, source, false, start, preserveRadio)
+        startMixedPlayback(
+            request = request,
+            tracks = source,
+            shuffle = false,
+            startIndex = start,
+            preserveRadio = preserveRadio,
+            preserveShuffleState = shuffle
+        )
     }
 
     private fun buildRadioOrder(
@@ -940,8 +1279,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val ordered = mutableListOf<Track>()
         albums.forEach { name ->
             val tracks = groups[name].orEmpty().toMutableList()
-            if (name == startAlbum) {
-                val at = startTrackId?.let { id -> tracks.indexOfFirst { it.id == id } } ?: -1
+            if (name == startAlbum && startTrackId != null) {
+                val at = tracks.indexOfFirst { it.id == startTrackId }
                 if (at > 0) tracks.add(0, tracks.removeAt(at))
             } else if (shuffle) {
                 tracks.shuffle()
@@ -1018,7 +1357,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return@withContext cached?.tracks.orEmpty()
         }
         val deferred = collectionLoadsMutex.withLock {
-            inFlightCollectionLoads[collection.id] ?: async(Dispatchers.IO) {
+            inFlightCollectionLoads[collection.id] ?: viewModelScope.async(Dispatchers.IO) {
                 try {
                     val tracks = searchProvider.collectionTracks(collection)
                     if (tracks.isNotEmpty()) {
@@ -1037,7 +1376,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     android.util.Log.w("OpenfyCollectionTracks", "Using cached tracks for ${collection.title}", e)
                     cached.tracks
                 } finally {
-                    collectionLoadsMutex.withLock { inFlightCollectionLoads.remove(collection.id) }
+                    withContext(NonCancellable) {
+                        collectionLoadsMutex.withLock { inFlightCollectionLoads.remove(collection.id) }
+                    }
                 }
             }.also { inFlightCollectionLoads[collection.id] = it }
         }
@@ -1091,8 +1432,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun preloadArtistArtwork(artistName: String) {
-        val key = artistName.trim().lowercase()
-        if (key.isBlank() || _artistArtworks.value.containsKey(key) || !artistArtworkRequests.add(key)) return
+        val key = artistName.trim().lowercase(Locale.ROOT)
+        if (key.isBlank() ||
+            _artistArtworks.value.containsKey(key) ||
+            key in failedArtistArtworks ||
+            !artistArtworkRequests.add(key)
+        ) return
 
         viewModelScope.launch {
             try {
@@ -1108,10 +1453,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val artistImage = artistArtworkRepository.fetchAndCache(artistName)
                 if (!artistImage.isNullOrBlank()) {
                     _artistArtworks.value = _artistArtworks.value + (key to artistImage)
+                } else {
+                    failedArtistArtworks.add(key)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                failedArtistArtworks.add(key)
                 android.util.Log.w("OpenfyArtistArtwork", "Could not load artist image for $artistName", e)
             } finally {
                 artistArtworkRequests.remove(key)
@@ -1323,54 +1671,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         current?.let { globalShufflePlayed += it.id }
     }
 
-    /** Picks a global-shuffle song and resolves a playable URI for it. */
-    private suspend fun pickGlobalShuffle(current: Track?, restart: Boolean): Pair<Track, String>? {
-        prepareGlobalShufflePool(current, restart)
-        // Prefer a container that still has unheard songs. Once none remain,
-        // finish the cycle with any remaining pool song, then reset.
-        val avoided = recentlyAvoided()
-        val remaining = globalShufflePool.filter { it.id !in globalShufflePlayed && it.id !in avoided }
-        if (remaining.isEmpty() && globalShufflePool.isNotEmpty()) {
-            globalShufflePlayed.clear()
-            current?.let { globalShufflePlayed += it.id }
-        }
-        var available = globalShufflePool.filter { it.id !in globalShufflePlayed && it.id !in avoided }
-        if (available.isEmpty()) available = globalShufflePool.filter { it.id !in globalShufflePlayed }
-        val availableIds = available.map { it.id }.toSet()
-        val playlists = withContext(Dispatchers.IO) { playlistDao.playlistsOnce() }
-        val candidates = if (available.isEmpty()) {
-            available
-        } else {
-            val containers = playlists.mapNotNull { playlist ->
-                val tracks = withContext(Dispatchers.IO) { playlistDao.tracksOnce(playlist.id).map { it.toTrack() } }
-                val unheard = tracks.filter { it.id in availableIds }
-                unheard.takeIf { it.isNotEmpty() }
+    /** Picks a global-shuffle song and resolves a playable URI and optional MIME type for it. */
+    private suspend fun pickGlobalShuffle(current: Track?, restart: Boolean): Triple<Track, String, String?>? =
+        globalShuffleMutex.withLock {
+            prepareGlobalShufflePool(current, restart)
+            val avoided = recentlyAvoided()
+            val remaining = globalShufflePool.filter { it.id !in globalShufflePlayed && it.id !in avoided }
+            if (remaining.isEmpty() && globalShufflePool.isNotEmpty()) {
+                globalShufflePlayed.clear()
+                current?.let { globalShufflePlayed += it.id }
             }
-            (containers.randomOrNull() ?: available).filter { it.id in availableIds }
-        }
-        val choice = candidates.randomOrNull() ?: return null
-        val localById = withContext(Dispatchers.IO) { dao.allOnce().associateBy { it.id } }
-        // Resolve on IO, but call MediaController from the main thread.
-        val uri = withContext(Dispatchers.IO) {
-            val local = localById[choice.id]?.localPath?.takeIf { File(it).exists() }
-            when {
-                local != null -> local
-                _offlineOnly.value -> null
-                else -> try {
-                    downloads.resolveStream(choice).url
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    _messageIsError.value = true
-                    _message.value = e.message ?: "Global shuffle failed"
-                    null
+            var available = globalShufflePool.filter { it.id !in globalShufflePlayed && it.id !in avoided }
+            if (available.isEmpty()) available = globalShufflePool.filter { it.id !in globalShufflePlayed }
+            val availableIds = available.map { it.id }.toSet()
+            val playlists = withContext(Dispatchers.IO) { playlistDao.playlistsOnce() }
+            val candidates = if (available.isEmpty()) {
+                available
+            } else {
+                val containers = playlists.mapNotNull { playlist ->
+                    val tracks = withContext(Dispatchers.IO) { playlistDao.tracksOnce(playlist.id).map { it.toTrack() } }
+                    val unheard = tracks.filter { it.id in availableIds }
+                    unheard.takeIf { it.isNotEmpty() }
                 }
+                (containers.randomOrNull() ?: available).filter { it.id in availableIds }
             }
+            val choice = candidates.randomOrNull() ?: return@withLock null
+            val playable = resolveDeferredTrack(choice) ?: return@withLock null
+            val resolved = resolveTrackStream(playable) ?: return@withLock null
+            globalShufflePlayed += choice.id
+            globalShufflePlayed += playable.id
+            Triple(playable, resolved.first, resolved.second)
         }
-        if (uri.isNullOrBlank()) return null
-        globalShufflePlayed += choice.id
-        return choice to uri
-    }
 
     /**
      * Global shuffle: pick a random song not heard in this run from a random
@@ -1385,6 +1716,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         val request = playbackRequestGate.begin()
         playRequestJob?.cancel()
+        globalShufflePrepJob?.cancel()
         playRequestJob = viewModelScope.launch {
             try {
                 performGlobalShuffle(request, current, restart, insertNext, playInserted)
@@ -1406,13 +1738,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         insertNext: Boolean,
         playInserted: Boolean
     ) {
+        globalShufflePrepJob?.cancel()
         val picked = pickGlobalShuffle(current, restart) ?: return
         playbackRequestGate.runIfLatest(request) {
             globalPreparedNextIds += picked.first.id
             when {
-                insertNext && playInserted -> PlayerController.playNext(picked.first, picked.second)
-                insertNext -> PlayerController.replaceNext(picked.first, picked.second)
-                else -> PlayerController.playTracks(listOf(picked.first), mapOf(picked.first.id to picked.second))
+                insertNext && playInserted -> PlayerController.playNext(picked.first, picked.second, picked.third)
+                insertNext -> PlayerController.replaceNext(picked.first, picked.second, picked.third)
+                else -> {
+                    val mimes = picked.third?.let { mapOf(picked.first.id to it) }.orEmpty()
+                    PlayerController.playTracks(
+                        listOf(picked.first),
+                        mapOf(picked.first.id to picked.second),
+                        mimeTypesById = mimes
+                    )
+                }
             }
         }
     }
@@ -1430,23 +1770,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (PlayerController.currentTrack.value?.id != current.id) return
         val updatedNext = PlayerController.queueItems.value.getOrNull(PlayerController.currentIndex.value + 1)
         if (updatedNext != null && updatedNext.id in PlayerController.userQueuedIds.value) return
-        PlayerController.replaceNext(picked.first, picked.second)
+        PlayerController.replaceNext(picked.first, picked.second, picked.third)
         globalPreparedNextIds += picked.first.id
     }
 
     private fun recentlyAvoided(): Set<String> =
         PlayerController.recentHistoryIds() + PlayerController.recentSkippedIds()
 
-    private suspend fun resolveTrackUri(track: Track): String? {
-        val local = track.localPath?.takeIf { File(it).exists() }
-            ?: withContext(Dispatchers.IO) {
-                dao.find(track.id)?.localPath?.takeIf { File(it).exists() }
-            }
-        if (!local.isNullOrBlank()) return local
+    private suspend fun resolveTrackStream(
+        track: Track,
+        forceRefresh: Boolean = false
+    ): Pair<String, String?>? {
+        val local = withContext(Dispatchers.IO) {
+            track.localPath?.takeIf { File(it).exists() }
+                ?: dao.find(track.id)?.localPath?.takeIf { File(it).exists() }
+                ?: findLocalByMetadata(track)?.localPath
+        }
+        if (!local.isNullOrBlank()) return local to null
         if (_offlineOnly.value) return null
         return withContext(Dispatchers.IO) {
             try {
-                downloads.resolveStream(track).url
+                val resolved = downloads.resolveStream(track, forceRefresh = forceRefresh)
+                resolved.url to resolved.mimeType
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1459,9 +1804,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             queueActionMutex.withLock {
                 try {
-                    val playable = resolveIfDeezer(track)
-                    val uri = playable?.let { resolveTrackUri(it) }
-                    if (playable == null || uri.isNullOrBlank()) {
+                    val playable = resolveDeferredTrack(track)
+                    val resolved = playable?.let { resolveTrackStream(it) }
+                    if (playable == null || resolved == null || resolved.first.isBlank()) {
                         _messageIsError.value = true
                         _message.value = if (_offlineOnly.value) {
                             "Offline only is on. This song is not downloaded."
@@ -1471,9 +1816,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         return@withLock
                     }
                     if (PlayerController.queueItems.value.isEmpty() || PlayerController.currentIndex.value < 0) {
-                        PlayerController.playTracks(listOf(playable), mapOf(playable.id to uri))
+                        val mimes = resolved.second?.let { mapOf(playable.id to it) }.orEmpty()
+                        PlayerController.playTracks(
+                            listOf(playable),
+                            mapOf(playable.id to resolved.first),
+                            mimeTypesById = mimes
+                        )
                     } else {
-                        val added = PlayerController.addToQueue(playable, resolvedUri = uri)
+                        val added = PlayerController.addToQueue(playable, resolvedUri = resolved.first, mimeType = resolved.second)
                         if (!added) {
                             _messageIsError.value = true
                             _message.value = "Could not queue this song."
@@ -1501,9 +1851,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             queueActionMutex.withLock {
                 try {
-                    val playable = resolveIfDeezer(track)
-                    val uri = playable?.let { resolveTrackUri(it) }
-                    if (playable == null || uri.isNullOrBlank()) {
+                    val playable = resolveDeferredTrack(track)
+                    val resolved = playable?.let { resolveTrackStream(it) }
+                    if (playable == null || resolved == null || resolved.first.isBlank()) {
                         _messageIsError.value = true
                         _message.value = if (_offlineOnly.value) {
                             "Offline only is on. This song is not downloaded."
@@ -1513,9 +1863,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         return@withLock
                     }
                     if (PlayerController.queueItems.value.isEmpty() || PlayerController.currentIndex.value < 0) {
-                        PlayerController.playTracks(listOf(playable), mapOf(playable.id to uri))
+                        val mimes = resolved.second?.let { mapOf(playable.id to it) }.orEmpty()
+                        PlayerController.playTracks(
+                            listOf(playable),
+                            mapOf(playable.id to resolved.first),
+                            mimeTypesById = mimes
+                        )
                     } else {
-                        val added = PlayerController.addToQueue(playable, resolvedUri = uri)
+                        val added = PlayerController.addToQueue(playable, resolvedUri = resolved.first, mimeType = resolved.second)
                         if (!added) {
                             _messageIsError.value = true
                             _message.value = "Could not queue this song."
@@ -1540,9 +1895,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             playedFromQueue = PlayerController.playQueuedTrack(track.id)
         }
         if (playedFromQueue) return true
-        val uri = resolveTrackUri(track) ?: return false
+        val playable = resolveDeferredTrack(track) ?: return false
+        val resolved = resolveTrackStream(playable) ?: return false
         return playbackRequestGate.runIfLatest(request) {
-            PlayerController.playNext(track, uri)
+            PlayerController.playNext(playable, resolved.first, resolved.second)
         }
     }
 
@@ -1589,7 +1945,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             PlayerController.setGlobalShuffle(true)
             globalPreparedNextIds += picked.first.id
             if (!PlayerController.playQueuedTrack(picked.first.id)) {
-                PlayerController.playNext(picked.first, picked.second)
+                PlayerController.playNext(picked.first, picked.second, picked.third)
             }
         }
     }
@@ -1617,10 +1973,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 repeatEnabled = PlayerController.repeat.value
             )
             if (onlineNext != null) {
-                val uri = resolveTrackUri(onlineNext)
-                if (uri != null) {
+                val playableNext = resolveDeferredTrack(onlineNext)
+                val resolved = playableNext?.let { resolveTrackStream(it) }
+                if (playableNext != null && resolved != null) {
                     playbackRequestGate.runIfLatest(request) {
-                        PlayerController.playNext(onlineNext, uri)
+                        if (playableNext.id != onlineNext.id) {
+                            activeOnlineCollectionTracks = activeOnlineCollectionTracks.map { item ->
+                                if (item.id == onlineNext.id) playableNext else item
+                            }
+                        }
+                        PlayerController.playNext(playableNext, resolved.first, resolved.second)
                     }
                     return
                 }
@@ -1659,9 +2021,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 .filter { it.id != current.id && it.id !in recent }
                 .shuffled()
             for (candidate in pool) {
-                val uri = resolveTrackUri(candidate) ?: continue
+                val playable = resolveDeferredTrack(candidate) ?: continue
+                val resolved = resolveTrackStream(playable) ?: continue
                 playbackRequestGate.runIfLatest(request) {
-                    PlayerController.playNext(candidate, uri)
+                    PlayerController.playNext(playable, resolved.first, resolved.second)
                 }
                 return
             }
@@ -1724,7 +2087,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             try {
-                val playable = resolveIfDeezer(track)
+                val playable = resolveDeferredTrack(track)
                 if (playable == null) {
                     _messageIsError.value = true
                     _message.value = "Could not find an exact match for \"${track.displayTitle}\"."
@@ -1776,7 +2139,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (matchingAlbum == null) {
                     val freshAlbums = withContext(Dispatchers.IO) {
                         try {
-                            searchProvider.artistAlbums(cleanArtist, 40)
+                            searchProvider.artistAlbums(cleanArtist, 500)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -1817,17 +2180,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun downloadMissingTracks(tracks: List<Track>, label: String) {
         if (tracks.isEmpty()) return
         viewModelScope.launch {
-            val known = withContext(Dispatchers.IO) { dao.allOnce() }
-            val downloadedIds = known
-                .filter { it.localPath.isNotBlank() && File(it.localPath).exists() }
-                .mapTo(mutableSetOf()) { it.id }
+            val downloadedIds = withContext(Dispatchers.IO) {
+                dao.allOnce()
+                    .filter { it.localPath.isNotBlank() && File(it.localPath).exists() }
+                    .mapTo(mutableSetOf()) { it.id }
+            }
             val activeQueueIds = DownloadQueueManager.queue.value
                 .filter { DuplicateDownloadPolicy.isActiveQueueItem(it, DownloadQueueManager::isRetryPending) }
                 .mapTo(mutableSetOf()) { it.trackId }
             val missing = tracks.filter { track ->
                 track.id !in downloadedIds &&
                     track.id !in activeQueueIds &&
-                    !track.sourceUrl.isNullOrBlank()
+                    (!track.sourceUrl.isNullOrBlank() || DeferredTrackResolutionPolicy.requiresResolution(track))
             }
             if (missing.isEmpty()) {
                 _messageIsError.value = false
@@ -2003,6 +2367,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val ids = _selectedLibrary.value
             val tracks = withContext(Dispatchers.IO) { dao.allOnce().filter { it.id in ids } }
+            PlayerController.removeTrackIdsFromQueue(tracks.mapTo(mutableSetOf()) { it.id })
             withContext(Dispatchers.IO) { tracks.forEach { downloads.remove(it) } }
             _selectedLibrary.value = emptySet()
             _messageIsError.value = false
@@ -2010,7 +2375,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     fun delete(track: DownloadedTrackEntity) {
-        viewModelScope.launch { withContext(Dispatchers.IO) { downloads.remove(track) } }
+        viewModelScope.launch {
+            PlayerController.removeTrackIdsFromQueue(setOf(track.id))
+            withContext(Dispatchers.IO) { downloads.remove(track) }
+        }
     }
 
     fun deleteCurrentTrack(track: Track) {
@@ -2109,6 +2477,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             playlistMutationMutex.withLock {
                 withContext(Dispatchers.IO) {
+                    if (playlistDao.findTrackEntry(playlistId, track.id) != null) return@withContext
                     val position = playlistDao.nextPosition(playlistId)
                     playlistDao.addTrack(
                         PlaylistTrackEntity(
@@ -2198,6 +2567,221 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+
+    // ---------------- Playlist Import & Spotify Migration ----------------
+
+    fun openImportSheet() {
+        _showImportSheet.value = true
+    }
+
+    fun closeImportSheet() {
+        importJob?.cancel()
+        importJob = null
+        _showImportSheet.value = false
+        _importUiState.value = ImportPlaylistUiState()
+    }
+
+    fun clearImportState() {
+        _importUiState.value = ImportPlaylistUiState()
+    }
+
+    fun importPlaylistUrl(rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) {
+            _importUiState.value = ImportPlaylistUiState(errorMessage = "Paste a Spotify or YouTube playlist link.")
+            return
+        }
+        if (_offlineOnly.value) {
+            _importUiState.value = ImportPlaylistUiState(
+                errorMessage = "Turn off Offline only mode to import playlists from links."
+            )
+            return
+        }
+        importJob?.cancel()
+        importJob = viewModelScope.launch {
+            _importUiState.value = ImportPlaylistUiState(loading = true, statusText = "Connecting...")
+            try {
+                val outcome = importRepository.importFromUrl(trimmed) { status ->
+                    _importUiState.value = ImportPlaylistUiState(loading = true, statusText = status)
+                }
+                when (outcome) {
+                    is UrlImportOutcome.Success -> {
+                        _importUiState.value = ImportPlaylistUiState(success = outcome)
+                        _messageIsError.value = false
+                        _message.value = "Imported \"${outcome.playlistName}\" (${outcome.addedTracks} song${if (outcome.addedTracks == 1) "" else "s"})."
+                    }
+                    is UrlImportOutcome.Failure -> {
+                        _importUiState.value = ImportPlaylistUiState(errorMessage = outcome.error.userMessage)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _importUiState.value = ImportPlaylistUiState(
+                    errorMessage = e.message ?: "Could not import playlist."
+                )
+            }
+        }
+    }
+
+    fun importSpotifyExportUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        importJob?.cancel()
+        importJob = viewModelScope.launch {
+            _importUiState.value = ImportPlaylistUiState(loading = true, statusText = "Reading selected files...")
+            try {
+                val detected = importRepository.inspectUris(uris)
+                val plan = detected.plan
+                if (plan == null || plan.isEmpty) {
+                    val warning = detected.warnings.firstOrNull()
+                    _importUiState.value = ImportPlaylistUiState(
+                        errorMessage = warning ?: "No valid Spotify playlists or Liked Songs were found in the selected files."
+                    )
+                    return@launch
+                }
+                _showImportSheet.value = false
+                _importUiState.value = ImportPlaylistUiState()
+                startSpotifyMigration(plan)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _importUiState.value = ImportPlaylistUiState(
+                    errorMessage = e.message ?: "Could not read selected files."
+                )
+            }
+        }
+    }
+
+    fun checkFirstLaunchMigration() {
+        if (firstLaunchMigrationChecked) return
+        firstLaunchMigrationChecked = true
+        viewModelScope.launch {
+            try {
+                when (val prompt = importRepository.detectFirstLaunchMigration()) {
+                    is MigrationPromptState.Detected -> {
+                        _migrationDialogState.value = SpotifyMigrationDialogState.PromptDetected(
+                            plan = prompt.plan,
+                            matchedFiles = prompt.matchedFiles
+                        )
+                    }
+                    is MigrationPromptState.ResumePending -> {
+                        _migrationDialogState.value = SpotifyMigrationDialogState.PromptResume(
+                            plan = prompt.plan,
+                            completedLikedCount = prompt.completedLikedCount,
+                            completedPlaylistCount = prompt.completedPlaylistKeys.size
+                        )
+                    }
+                    null -> Unit
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("OpenfyMigration", "First-launch Spotify detection skipped", e)
+            }
+        }
+    }
+
+    fun scanDeviceForSpotifyExports() {
+        viewModelScope.launch {
+            try {
+                val result = importRepository.scanDeviceForExports()
+                val plan = result.plan
+                if (plan != null && !plan.isEmpty) {
+                    _migrationDialogState.value = SpotifyMigrationDialogState.PromptDetected(
+                        plan = plan,
+                        matchedFiles = result.matchedFiles
+                    )
+                } else {
+                    _messageIsError.value = false
+                    _message.value = "No accessible Spotify export files found. You can pick a file manually."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _messageIsError.value = true
+                _message.value = e.message ?: "Could not scan for Spotify exports."
+            }
+        }
+    }
+
+    fun startSpotifyMigration(plan: SpotifyMigrationPlan) {
+        if (migrationJob?.isActive == true) return
+        migrationJob = viewModelScope.launch {
+            _migrationDialogState.value = SpotifyMigrationDialogState.Running(
+                MigrationProgress(
+                    stageLabel = "Preparing migration...",
+                    completedSteps = 0,
+                    totalSteps = (if (plan.likedSongCount > 0) 1 else 0) + plan.playlistCount,
+                    importedLikedSongs = 0,
+                    importedPlaylists = 0,
+                    importedPlaylistTracks = 0
+                )
+            )
+            try {
+                val summary = importRepository.runMigration(plan) { progress ->
+                    _migrationDialogState.value = SpotifyMigrationDialogState.Running(progress)
+                }
+                _migrationDialogState.value = SpotifyMigrationDialogState.Completed(summary)
+                _messageIsError.value = false
+                _message.value = "Imported ${summary.totalAddedTracks} Spotify song${if (summary.totalAddedTracks == 1) "" else "s"}."
+            } catch (e: CancellationException) {
+                _migrationDialogState.value = SpotifyMigrationDialogState.Hidden
+                throw e
+            } catch (e: Exception) {
+                _migrationDialogState.value = SpotifyMigrationDialogState.Error(
+                    e.message ?: "Migration failed."
+                )
+            }
+        }
+    }
+
+    fun declineSpotifyMigration() {
+        viewModelScope.launch(Dispatchers.IO) { importRepository.declineMigration() }
+        _migrationDialogState.value = SpotifyMigrationDialogState.Hidden
+    }
+
+    fun dismissPendingMigration() {
+        viewModelScope.launch(Dispatchers.IO) { importRepository.dismissPendingCheckpoint() }
+        _migrationDialogState.value = SpotifyMigrationDialogState.Hidden
+    }
+
+    fun cancelSpotifyMigration() {
+        migrationJob?.cancel()
+        migrationJob = null
+        _migrationDialogState.value = SpotifyMigrationDialogState.Hidden
+    }
+
+    fun clearMigrationDialog() {
+        _migrationDialogState.value = SpotifyMigrationDialogState.Hidden
+    }
+
+    // ---------------- In-App Auto-Updater ----------------
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        updateManager.setAutoCheckEnabled(enabled)
+    }
+
+    fun checkForUpdatesOnStartup() {
+        if (startupUpdateChecked) return
+        startupUpdateChecked = true
+        viewModelScope.launch {
+            delay(1_500L)
+            updateManager.checkForUpdates(manual = false, offlineOnly = _offlineOnly.value)
+        }
+    }
+
+    fun checkForUpdatesManual() {
+        updateManager.checkForUpdates(manual = true, offlineOnly = _offlineOnly.value)
+    }
+
+    fun startUpdateDownload(release: AppRelease) = updateManager.startDownload(release)
+    fun cancelUpdateDownload() = updateManager.cancelDownload()
+    fun dismissUpdateSheet() = updateManager.dismissSheet()
+    fun reopenUpdateSheet() = updateManager.reopenSheet()
+    fun snoozeUpdate() = updateManager.snoozeUpdate()
+    fun skipUpdateVersion(release: AppRelease) = updateManager.skipVersion(release)
+    fun installReadyUpdate() = updateManager.installReadyApk()
+    fun onReturnedFromUnknownSourcesSettings() = updateManager.onReturnedFromUnknownSourcesSettings()
 
     companion object {
         const val KEY_DOWNLOAD_QUALITY = "download_quality"
