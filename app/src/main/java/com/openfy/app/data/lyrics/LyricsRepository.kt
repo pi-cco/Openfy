@@ -58,6 +58,8 @@ object LrcParser {
 
 /** Fetches synced lyrics from the open LRCLIB API. No API key or login needed. */
 class LyricsRepository(
+    private val cacheStore: LyricsStore? = null,
+    private val nowMillis: () -> Long = System::currentTimeMillis,
     private val requestExecutor: ((Request) -> String?)? = null
 ) {
     private val client = OkHttpClient.Builder()
@@ -66,15 +68,39 @@ class LyricsRepository(
     private val cache = ConcurrentHashMap<String, LyricsData>()
     private val missing = ConcurrentHashMap.newKeySet<String>()
 
-    suspend fun fetch(track: Track): Result<LyricsData> = withContext(Dispatchers.IO) {
-        val key = listOf(
-            track.displayTitle.trim().lowercase(Locale.ROOT),
-            track.displayArtist.trim().lowercase(Locale.ROOT),
-            track.durationSeconds.toString()
-        ).joinToString("|")
+    suspend fun fetch(
+        track: Track,
+        forceRefresh: Boolean = false,
+        allowNetwork: Boolean = true
+    ): Result<LyricsData> = withContext(Dispatchers.IO) {
+        val key = cacheKey(track)
 
-        cache[key]?.let { return@withContext Result.success(it) }
-        if (key in missing) return@withContext Result.success(LyricsData(emptyList(), false))
+        if (!forceRefresh) {
+            cache[key]?.let { return@withContext Result.success(it) }
+            if (key in missing) return@withContext Result.success(LyricsData(emptyList(), false))
+            val persisted = cacheStore?.load(key)
+            if (persisted != null && cacheStore?.shouldRefresh(persisted, nowMillis(), force = false) == false) {
+                if (persisted.missing || persisted.data.lines.isEmpty()) {
+                    missing += key
+                    return@withContext Result.success(LyricsData(emptyList(), false))
+                }
+                cache[key] = persisted.data
+                return@withContext Result.success(persisted.data)
+            }
+        }
+
+        if (!allowNetwork) {
+            val persisted = cacheStore?.load(key)
+            if (persisted != null && persisted.data.lines.isNotEmpty()) {
+                cache[key] = persisted.data
+                return@withContext Result.success(persisted.data)
+            }
+            if (persisted != null) {
+                missing += key
+                return@withContext Result.success(LyricsData(emptyList(), false))
+            }
+            return@withContext Result.failure(IllegalStateException("Lyrics not saved for offline yet"))
+        }
 
         try {
             val url = HttpUrl.Builder()
@@ -102,15 +128,34 @@ class LyricsRepository(
                 it.optNullableString("syncedLyrics") != null || it.optNullableString("plainLyrics") != null
             } ?: search(track)
             val data = chosen?.let(::toLyricsData) ?: LyricsData(emptyList(), false)
-            if (data.lines.isNotEmpty()) cache[key] = data else missing += key
+            if (data.lines.isNotEmpty()) {
+                cache[key] = data
+                missing -= key
+                cacheStore?.save(key, LyricsCacheSnapshot(updatedAtMillis = nowMillis(), data = data, missing = false))
+            } else {
+                missing += key
+                cacheStore?.save(key, LyricsCacheSnapshot(updatedAtMillis = nowMillis(), data = LyricsData(emptyList(), false), missing = true))
+            }
             Result.success(data)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
+            val persisted = cacheStore?.load(key)
+            if (persisted != null && persisted.data.lines.isNotEmpty()) {
+                cache[key] = persisted.data
+                missing -= key
+                return@withContext Result.success(persisted.data)
+            }
             Result.failure(e)
         }
     }
+
+    private fun cacheKey(track: Track): String = listOf(
+        track.displayTitle.trim().lowercase(Locale.ROOT),
+        track.displayArtist.trim().lowercase(Locale.ROOT),
+        track.durationSeconds.toString()
+    ).joinToString("|")
 
     private suspend fun execute(request: Request): String? {
         requestExecutor?.let { return it(request) }
@@ -201,3 +246,10 @@ class LyricsRepository(
         .replace("\\s+".toRegex(), " ")
         .trim()
 }
+
+
+
+
+
+
+

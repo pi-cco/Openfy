@@ -23,7 +23,7 @@ No ads. No subscriptions. No social clutter. Just your music.
 - **Modern dark UI** with bundled **Plus Jakarta Sans** typography, edge-to-edge transparent headers, and smooth animations.
 - **Dynamic artwork theming** — accents on the mini player, full player, lyrics card, and album/genre sheets adapt to the current cover art.
 - **Floating mini player** with animated equalizer indicator, favorite, quick download, play/pause, and **horizontal swipe** to skip tracks. Stale playback errors clear automatically once playback resumes.
-- **Full-screen player** with **swipe left/right on the artwork** to change tracks, swipe down to dismiss, interactive synced lyrics (tap any line to seek, full-screen view, copy), and **Delete from device** inside the 3-dots menu.
+- **Full-screen player** with **swipe left/right on the artwork** to change tracks, swipe down to dismiss, interactive synced lyrics (tap any line to seek, full-screen view, copy, saved locally after first fetch for offline use), and **Delete from device** inside the 3-dots menu.
 - **Modern `ModalBottomSheet`s** for track options, settings, download queue, playback speed, and sleep timer.
 - **Keyboard-aware bottom navigation** — the mini player and tab bar stay above the on-screen keyboard so Home and other tabs remain tappable while typing.
 
@@ -159,3 +159,4 @@ You can also trigger it manually from **Actions → Release → Run workflow**.
 - This is a personal sideloaded project — no Play Store listing, no telemetry, no accounts. It targets Android API 34 and uses direct APK installation for in-app updates.
 - Provider endpoints and keys are configured at build time as described above.
 - See `AGENTS.md` for architecture conventions and validation commands.
+

@@ -39,6 +39,7 @@ import com.openfy.app.data.importer.UrlImportOutcome
 import com.openfy.app.data.legal.LegalNoticePolicy
 import com.openfy.app.data.support.StarPromptPolicy
 import com.openfy.app.data.library.LibrarySortOrder
+import com.openfy.app.data.lyrics.LyricsCacheStore
 import com.openfy.app.data.lyrics.LyricsRepository
 import com.openfy.app.data.metadata.MetadataEnricher
 import com.openfy.app.data.model.CollectionKind
@@ -145,7 +146,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     )
     private val downloads = DownloadManager(app.applicationContext)
     private val metadata = MetadataEnricher()
-    private val lyricsRepo = LyricsRepository()
+    private val lyricsCacheStore = LyricsCacheStore(
+        app.getSharedPreferences("lyrics_cache", Context.MODE_PRIVATE)
+    )
+    private val lyricsRepo = LyricsRepository(cacheStore = lyricsCacheStore, nowMillis = System::currentTimeMillis)
     private val importRepository = PlaylistImportRepository(
         context = app.applicationContext,
         playlistDao = playlistDao,
@@ -2684,11 +2688,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         loadedLyricsTrackId = track.id
         lyricsJob = viewModelScope.launch {
             _lyrics.value = LyricsUiState(loading = true)
-            val result = withContext(Dispatchers.IO) { lyricsRepo.fetch(track) }
+            val offline = withContext(Dispatchers.IO) {
+                _offlineOnly.value
+            }
+            val result = withContext(Dispatchers.IO) {
+                lyricsRepo.fetch(track, forceRefresh = force, allowNetwork = !offline)
+            }
             if (PlayerController.currentTrack.value?.id == track.id && loadedLyricsTrackId == track.id) {
                 _lyrics.value = result.fold(
-                    onSuccess = { LyricsUiState(lines = it.lines, loading = false, timed = it.timed) },
-                    onFailure = { LyricsUiState(message = it.message ?: "No lyrics found") }
+                    onSuccess = {
+                        if (it.lines.isEmpty()) {
+                            LyricsUiState(
+                                message = if (offline) "Lyrics not saved for offline yet." else "No lyrics found."
+                            )
+                        } else {
+                            LyricsUiState(lines = it.lines, loading = false, timed = it.timed)
+                        }
+                    },
+                    onFailure = {
+                        LyricsUiState(
+                            message = if (offline) "Lyrics not saved for offline yet." else (it.message ?: "No lyrics found.")
+                        )
+                    }
                 )
             }
         }
@@ -3016,3 +3037,9 @@ internal fun Track.toFavoriteEntity() = FavoriteTrackEntity(
     thumbnailUrl = thumbnailUrl,
     sourceUrl = sourceUrl
 )
+
+
+
+
+
+

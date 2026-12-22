@@ -292,3 +292,5 @@ class UserJourneyAcceptanceTest {
         JSONObject().put("text", JSONObject().put("simpleText", text))
     )
 }
+
+

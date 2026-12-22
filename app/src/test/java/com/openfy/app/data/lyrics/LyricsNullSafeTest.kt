@@ -127,3 +127,5 @@ class LyricsNullSafeTest {
         assertTrue(albums.single().releaseDate.isEmpty())
     }
 }
+
+
