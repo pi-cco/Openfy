@@ -7,7 +7,7 @@ No ads. No subscriptions. No social clutter. Just your music.
 
 ![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=flat-square&logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
-![Media3](https://img.shields.io/badge/Media3-ExoPlayer-4285F4?style=flat-square&logo=google&logoColor=white)
+![Media3](https://img.shields.io/badge/Media3-ExoPlayer-4285F4?style=flat-square)
 ![Room](https://img.shields.io/badge/Database-Room%20v5-555555?style=flat-square)
 ![Version](https://img.shields.io/badge/Version-1.0.5-111111?style=flat-square)
 
@@ -51,13 +51,13 @@ No ads. No subscriptions. No social clutter. Just your music.
 - **GitHub Releases auto-updater** — checks stable releases asynchronously on startup (respecting Offline only and configurable in **Settings → APP UPDATES**), shows changelog and download progress, verifies APK size, SHA-256 digest, package ID, and signing key compatibility, and hands off to Android's package installer via `FileProvider`.
 
 ### Search & Low-Data Discovery
-- **Online video catalog search** without an official API key, upload-age filtering, long-press multi-select, and direct artist navigation.
+- **Online catalog search** without an official API key, upload-age filtering, long-press multi-select, and direct artist navigation.
 - **Clear connection feedback** — search, artist refresh, and downloads pre-check connectivity and show a readable error instead of silently returning empty results.
 - **Complete song metadata** — search results and downloads fill in missing duration, album, genre, and artwork from open metadata APIs; collection cards avoid duplicated labels like `Album · Album`.
 - **Instant clear** — clearing the search bar cancels in-flight requests and jumps right back to **Recent searches**, **Discover for you**, and **Browse all**.
 - **Discover for you** — personalized discovery cards computed locally from your play counts, favorites, and recency (zero extra network calls).
-- **Live-cached genres** — real genres fetched from Deezer and cached for 7 days (skipped automatically in **Offline only** or **Low data** mode).
-- **Fast Deezer album preview** - non-downloaded Deezer albums show their tracklist in **1 request**, resolving exact artist+title matches on the video catalog lazily right before playback or download.
+- **Live-cached genres** — real genres fetched from a public metadata service and cached for 7 days (skipped automatically in **Offline only** or **Low data** mode).
+- **Fast album preview** - non-downloaded online albums can show their tracklist quickly, resolving exact artist+title matches on the video catalog lazily right before playback or download.
 
 ### Downloads & Storage
 - **Choose your storage location** in **Settings → DATA & DOWNLOADS → Download location** (**Internal storage** or **SD card** with live free space, zero extra storage permissions).
@@ -71,8 +71,8 @@ No ads. No subscriptions. No social clutter. Just your music.
 ## Audio Pipeline
 
 1. **Search:** public music/video catalog endpoints with parallel category queries and open-source extractor fallback.
-2. **Metadata & Discography:** Deezer API (exact-artist discography, album tracklists, genres) cached locally for 7 days.
-3. **Resolve:** direct audio stream extraction with fast reachability probe and audio-only HLS VOD fallback, followed by Invidious and online converter fallbacks with automatic one-shot playback error recovery.
+2. **Metadata & Discography:** public metadata APIs (exact-artist discography, album tracklists, genres) cached locally for 7 days.
+3. **Resolve:** direct audio stream extraction with fast reachability probe and audio-only HLS VOD fallback, followed by alternative extractor/converter fallbacks with automatic one-shot playback error recovery.
 4. **Stream & Cache:** streamed via Media3 ExoPlayer (with HLS support) and cached in `cacheDir` (local downloaded files bypass the stream cache).
 5. **Download:** saved in its native audio container (`.m4a`, `.webm`, `.ogg`, or `.mp3`) inside the app-owned Music directory (`Android/data/com.openfy.app/files/Music/Openfy`) on Internal storage or your SD card.
 
@@ -82,12 +82,12 @@ No ads. No subscriptions. No social clutter. Just your music.
 
 **Read this carefully before installing or opening Openfy. The app requires you to acknowledge this notice on first launch.**
 
-1. **No affiliation or endorsement.** Openfy is an independent, personal, sideloaded project. It is **not** affiliated with, approved by, sponsored by, or endorsed by any music platform, streaming service, or rights holder. All third-party names and trademarks belong to their respective owners and are mentioned only where needed to describe compatible import sources and underlying open-source tooling.
+1. **No affiliation or endorsement.** Openfy is an independent, personal, sideloaded project. It is **not** affiliated with, approved by, sponsored by, or endorsed by any music platform, streaming service, or rights holder. All third-party names and trademarks belong to their respective owners.
 2. **Authorized content only.** Openfy is designed for **copyright-free, public-domain, owned, or otherwise explicitly authorized content** (for example, your own recordings, licensed material, or music you have permission from the rights holder to access, copy, and store). You must determine whether you have the right to stream or download each item before using it.
 3. **No authorization for copyrighted material.** Openfy grants **no license, permission, or authorization** to access, stream, extract, convert, or download copyrighted, paywalled, or restricted works. Circumventing access controls, DRM, or platform restrictions, or reproducing/distributing copyrighted music without permission, may violate copyright law, anti-circumvention laws, and the terms of service of third-party platforms.
 4. **Full responsibility rests with you; all responsibility is declined.** **Any** use of Openfy is **solely and entirely your responsibility**, including everything you search for, stream, import, convert, download, store, share, or play, and all legal, financial, and other consequences of that use. Any claims, fines, account actions, or penalties arising from inappropriate or infringing use are yours alone. The developer **declines all responsibility and liability** for any use of the app and provides it strictly "as is", without warranties of any kind.
 5. **Import scope.** Playlist imports use only links or export files you explicitly provide, and never read private app data of other installed apps.
-6. **Third-party endpoints.** Search, metadata, and audio resolution use third-party, community, or undocumented endpoints (such as open extractors, Deezer, Invidious, and online converters). They can change, rate-limit, return incomplete data, or stop working without notice; availability and accuracy are not guaranteed. Review the terms of service of any service you choose to access.
+6. **Third-party endpoints.** Search, metadata, and audio resolution use third-party, community, or undocumented endpoints. They can change, rate-limit, return incomplete data, or stop working without notice; availability and accuracy are not guaranteed. Review the terms of service of any service you choose to access.
 7. **Your choice.** If you do not agree with this notice, do not accept it, exit the app, and uninstall it. The notice is also available anytime in **Settings -> LEGAL -> Legal & responsible use**.
 
 ---
@@ -130,9 +130,9 @@ You can also trigger it manually from **Actions → Release → Run workflow**.
 - **[NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)** - online video/audio extraction fallback
 - **[Coil](https://coil-kt.github.io/coil/)** — image loading and caching
 - **[OkHttp](https://square.github.io/okhttp/)** — networking
-- **[Deezer Public API](https://developers.deezer.com/api)** — exact-artist discography, album tracklists, and genres
-- **[Invidious](https://invidious.io/)**, **[Cobalt](https://cobalt.tools/)**, and **Vevioz** — audio resolution fallbacks
-- **[Plus Jakarta Sans](https://fonts.google.com/specimen/Plus+Jakarta+Sans)** — bundled UI typeface
+- Public metadata APIs — exact-artist discography, album tracklists, and genres
+- Community audio resolution fallback services
+- **Plus Jakarta Sans** — bundled UI typeface
 
 ---
 
