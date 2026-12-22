@@ -3,14 +3,20 @@ package com.openspotify.app.player
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.Uri
 import android.os.SystemClock
+import android.util.Log
+import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
-import com.google.common.util.concurrent.MoreExecutors
 import com.openspotify.app.data.model.RecommendationScope
 import com.openspotify.app.data.model.Track
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +37,7 @@ object PlayerController {
     private var connecting = false
     private var queue: List<Track> = emptyList()
     private var uris: Map<String, String> = emptyMap()
+    private var mimeTypes: Map<String, String> = emptyMap()
     private var sleepJob: Job? = null
     private var progressJob: Job? = null
     private var prefs: SharedPreferences? = null
@@ -44,12 +51,22 @@ object PlayerController {
     var onTrackPlayed: ((Track) -> Unit)? = null
     var onNextRequested: ((Track) -> Unit)? = null
     var onResumeRequested: ((Track) -> Unit)? = null
+    var onPlaybackError: ((Track, PlaybackException) -> Unit)? = null
 
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected
 
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying
+
+    private val _isBuffering = MutableStateFlow(false)
+    val isBuffering: StateFlow<Boolean> = _isBuffering
+
+    private val _isResolving = MutableStateFlow(false)
+    val isResolving: StateFlow<Boolean> = _isResolving
+
+    private val _playbackError = MutableStateFlow<String?>(null)
+    val playbackError: StateFlow<String?> = _playbackError
 
     private val _currentIndex = MutableStateFlow(-1)
     val currentIndex: StateFlow<Int> = _currentIndex
@@ -102,19 +119,23 @@ object PlayerController {
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _isPlaying.value = isPlaying
-            controller?.let { syncProgress(it) }
+            activeController()?.let { syncProgress(it) }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            controller?.let { syncProgress(it) }
+            _isBuffering.value = playbackState == Player.STATE_BUFFERING
+            if (playbackState == Player.STATE_READY) {
+                _playbackError.value = null
+            }
+            val player = activeController()
+            player?.let { syncProgress(it) }
             if (playbackState == Player.STATE_ENDED) {
                 if (_sleepEndOfTrack.value) {
                     _sleepEndOfTrack.value = false
-                    controller?.pause()
+                    player?.pause()
                     return
                 }
                 val current = _currentTrack.value
-                val player = controller
                 val action = PlaybackModePolicy.playbackEndAction(
                     hasNextMediaItem = player?.hasNextMediaItem() == true,
                     repeatEnabled = _repeat.value && !onlineCollectionPlayback,
@@ -129,9 +150,32 @@ object PlayerController {
             }
         }
 
+        override fun onPlayerError(error: PlaybackException) {
+            Log.e(
+                TAG,
+                "Player error [${error.errorCodeName} / ${error.errorCode}]: ${error.message}",
+                error
+            )
+            _isPlaying.value = false
+            _isBuffering.value = false
+            _isResolving.value = false
+            val httpStatusCode = extractHttpStatusCode(error)
+            val message = PlayerRecoveryPolicy.friendlyErrorMessage(
+                errorCode = error.errorCode,
+                httpStatusCode = httpStatusCode,
+                detail = error.message
+            )
+            _playbackError.value = message
+            _currentTrack.value?.let { track ->
+                onPlaybackError?.invoke(track, error)
+            }
+        }
+
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            _playbackError.value = null
             val mediaId = mediaItem?.mediaId
-            val controllerIndex = controller?.currentMediaItemIndex
+            val player = activeController()
+            val controllerIndex = player?.currentMediaItemIndex
             val index = controllerIndex
                 ?.takeIf { it in queue.indices && queue[it].id == mediaId }
                 ?: queue.indexOfFirst { it.id == mediaId }
@@ -142,7 +186,7 @@ object PlayerController {
             _currentTrack.value = newTrack
             _positionMs.value = 0
             if (newTrack != null) {
-                val playerDuration = controller?.duration ?: -1L
+                val playerDuration = player?.duration ?: -1L
                 _durationMs.value = if (playerDuration > 0L) {
                     playerDuration
                 } else {
@@ -160,7 +204,7 @@ object PlayerController {
                         )
                 ) {
                     _sleepEndOfTrack.value = false
-                    controller?.pause()
+                    player?.pause()
                     return
                 }
                 recordHistory(index)
@@ -171,15 +215,33 @@ object PlayerController {
                     )
             ) {
                 _sleepEndOfTrack.value = false
-                controller?.pause()
+                player?.pause()
             }
         }
     }
 
+    fun setResolving(resolving: Boolean) {
+        _isResolving.value = resolving
+        if (resolving) {
+            _playbackError.value = null
+        }
+    }
+
+    fun reportError(message: String?) {
+        _isResolving.value = false
+        _isBuffering.value = false
+        _playbackError.value = message?.takeIf { it.isNotBlank() }
+    }
+
+    fun clearError() {
+        _playbackError.value = null
+    }
+
     fun connect(context: Context) {
-        appContext = context.applicationContext
+        val appCtx = context.applicationContext
+        appContext = appCtx
         if (prefs == null) {
-            prefs = context.applicationContext.getSharedPreferences("player_prefs", Context.MODE_PRIVATE)
+            prefs = appCtx.getSharedPreferences("player_prefs", Context.MODE_PRIVATE)
             _repeat.value = prefs?.getBoolean(KEY_REPEAT, false) ?: false
             _crossfadeSeconds.value = prefs?.getInt(
                 PlaybackSettings.KEY_CROSSFADE_SECONDS,
@@ -197,10 +259,30 @@ object PlayerController {
                     ?: PlaybackSpeedPolicy.DEFAULT_SPEED
             )
         }
-        if (controller != null || connecting) return
+        val existing = controller
+        if (existing != null && existing.isConnected) return
+        if (existing != null && !existing.isConnected) {
+            release()
+        }
+        if (connecting) return
+
         connecting = true
-        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val future = MediaController.Builder(context, token).buildAsync()
+        val token = SessionToken(appCtx, ComponentName(appCtx, PlaybackService::class.java))
+        val future = MediaController.Builder(appCtx, token)
+            .setListener(object : MediaController.Listener {
+                override fun onDisconnected(c: MediaController) {
+                    if (controller === c) {
+                        runCatching { c.removeListener(listener) }
+                        controller = null
+                        progressJob?.cancel()
+                        progressJob = null
+                        _isConnected.value = false
+                        _isPlaying.value = false
+                        _isBuffering.value = false
+                    }
+                }
+            })
+            .buildAsync()
         connectFuture = future
         future.addListener({
             connecting = false
@@ -215,37 +297,58 @@ object PlayerController {
             connectFuture = null
             try {
                 val activePlayer = future.get()
+                if (!activePlayer.isConnected) {
+                    runCatching { activePlayer.release() }
+                    _isConnected.value = false
+                    _isPlaying.value = false
+                    _isBuffering.value = false
+                    return@addListener
+                }
                 controller = activePlayer
                 activePlayer.addListener(listener)
                 activePlayer.repeatMode =
                     if (_repeat.value && !onlineCollectionPlayback) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
                 syncShuffleMode()
                 activePlayer.setPlaybackSpeed(_playbackSpeed.value)
-                val hasActivePlayback = activePlayer.mediaItemCount > 0 && (
-                    activePlayer.isPlaying ||
-                        activePlayer.playbackState == Player.STATE_READY ||
-                        activePlayer.playbackState == Player.STATE_BUFFERING
-                    )
-                if (hasActivePlayback) {
-                    syncQueueFromController(activePlayer)
-                } else {
-                    val lastTrack = currentTrackForRestore()
-                    activePlayer.pause()
-                    activePlayer.stop()
-                    activePlayer.clearMediaItems()
-                    restoreLastTrack(lastTrack)
-                }
-                _isConnected.value = true
-                _isPlaying.value = activePlayer.isPlaying
-                startProgressLoop()
+
                 val pending = pendingPlay
                 pendingPlay = null
-                pending?.invoke()
-            } catch (_: Exception) {
+                if (pending != null) {
+                    _isConnected.value = true
+                    _isPlaying.value = activePlayer.isPlaying
+                    _isBuffering.value = activePlayer.playbackState == Player.STATE_BUFFERING
+                    startProgressLoop()
+                    pending.invoke()
+                } else {
+                    val hasActivePlayback = activePlayer.mediaItemCount > 0 && (
+                        activePlayer.isPlaying ||
+                            activePlayer.playbackState == Player.STATE_READY ||
+                            activePlayer.playbackState == Player.STATE_BUFFERING
+                        )
+                    if (hasActivePlayback) {
+                        syncQueueFromController(activePlayer)
+                    } else {
+                        val lastTrack = currentTrackForRestore()
+                        activePlayer.pause()
+                        activePlayer.stop()
+                        activePlayer.clearMediaItems()
+                        restoreLastTrack(lastTrack)
+                    }
+                    _isConnected.value = true
+                    _isPlaying.value = activePlayer.isPlaying
+                    _isBuffering.value = activePlayer.playbackState == Player.STATE_BUFFERING
+                    startProgressLoop()
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to connect MediaController", e)
                 _isConnected.value = false
+                _isPlaying.value = false
+                _isBuffering.value = false
             }
-        }, MoreExecutors.directExecutor())
+        }, ContextCompat.getMainExecutor(appCtx))
     }
+
+    private fun activeController(): MediaController? = controller?.takeIf { it.isConnected }
 
     private fun syncQueueFromController(player: MediaController) {
         val knownById = buildMap<String, Track> {
@@ -254,12 +357,17 @@ object PlayerController {
             queue.forEach { put(it.id, it) }
         }
         val updatedUris = uris.toMutableMap()
+        val updatedMimeTypes = mimeTypes.toMutableMap()
         val reconstructed = (0 until player.mediaItemCount).map { i ->
             val item = player.getMediaItemAt(i)
             val id = item.mediaId.ifBlank { "item_$i" }
             val itemUri = item.localConfiguration?.uri?.toString()
             if (!itemUri.isNullOrBlank() && updatedUris[id].isNullOrBlank()) {
                 updatedUris[id] = itemUri
+            }
+            val itemMime = item.localConfiguration?.mimeType
+            if (!itemMime.isNullOrBlank() && updatedMimeTypes[id].isNullOrBlank()) {
+                updatedMimeTypes[id] = itemMime
             }
             val known = knownById[id]
             val metaTitle = item.mediaMetadata.title?.toString().orEmpty()
@@ -274,11 +382,18 @@ object PlayerController {
                     id = id,
                     title = metaTitle,
                     artist = metaArtist,
-                    localPath = itemUri?.takeIf { it.startsWith("/") || it.startsWith("file:") }
+                    localPath = itemUri?.let { raw ->
+                        when {
+                            raw.startsWith("file://", ignoreCase = true) -> Uri.parse(raw).path
+                            raw.startsWith("/") -> raw
+                            else -> null
+                        }
+                    }
                 )
             }
         }
         uris = updatedUris.toMap()
+        mimeTypes = updatedMimeTypes.toMap()
         queue = reconstructed
         _queue.value = reconstructed
         val idx = player.currentMediaItemIndex
@@ -302,6 +417,7 @@ object PlayerController {
         progressJob = null
         _isConnected.value = false
         _isPlaying.value = false
+        _isBuffering.value = false
     }
 
     fun stopAndRelease() {
@@ -312,7 +428,7 @@ object PlayerController {
         val lastTrack = _currentTrack.value
         val savedPositionMs = if (lastTrack != null) {
             persistLastTrack(lastTrack)
-            val player = controller
+            val player = activeController()
             val position = if (player != null && player.mediaItemCount > 0) {
                 player.currentPosition.coerceAtLeast(0L)
             } else {
@@ -322,6 +438,7 @@ object PlayerController {
             position
         } else 0L
         onlineCollectionPlayback = false
+        pendingPlay = null
         try {
             controller?.pause()
             controller?.stop()
@@ -330,6 +447,9 @@ object PlayerController {
         release()
         queue = lastTrack?.let(::listOf).orEmpty()
         uris = emptyMap()
+        mimeTypes = emptyMap()
+        _isResolving.value = false
+        _playbackError.value = null
         _queue.value = queue
         _userQueuedIds.value = emptySet()
         _currentIndex.value = if (lastTrack != null) 0 else -1
@@ -408,20 +528,31 @@ object PlayerController {
     }
 
     fun playLocal(tracks: List<Track>, startIndex: Int = 0) {
-        setQueue(tracks, startIndex) { track -> track.localPath ?: "" }
+        setQueue(tracks, startIndex, emptyMap()) { track -> track.localPath ?: "" }
     }
 
-    fun playRemote(tracks: List<Track>, paths: Map<String, String>, startIndex: Int = 0) {
-        setQueue(tracks, startIndex) { track -> paths[track.id] ?: "" }
+    fun playRemote(
+        tracks: List<Track>,
+        paths: Map<String, String>,
+        startIndex: Int = 0,
+        mimeTypesById: Map<String, String> = emptyMap()
+    ) {
+        setQueue(tracks, startIndex, mimeTypesById) { track -> paths[track.id] ?: "" }
     }
 
-    fun playTracks(tracks: List<Track>, urisById: Map<String, String>, startIndex: Int = 0) {
-        setQueue(tracks, startIndex) { track -> urisById[track.id] ?: track.localPath ?: "" }
+    fun playTracks(
+        tracks: List<Track>,
+        urisById: Map<String, String>,
+        startIndex: Int = 0,
+        mimeTypesById: Map<String, String> = emptyMap()
+    ) {
+        setQueue(tracks, startIndex, mimeTypesById) { track -> urisById[track.id] ?: track.localPath ?: "" }
     }
 
     fun setOnlineCollectionPlayback(enabled: Boolean) {
         onlineCollectionPlayback = enabled
-        controller?.repeatMode = if (_repeat.value && !enabled) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+        activeController()?.repeatMode =
+            if (_repeat.value && !enabled) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
     }
 
     private fun resetHistory() {
@@ -483,14 +614,29 @@ object PlayerController {
         )
     }
 
-    private fun setQueue(tracks: List<Track>, startIndex: Int, uriFor: (Track) -> String) {
+    private fun setQueue(
+        tracks: List<Track>,
+        startIndex: Int,
+        mimeTypesById: Map<String, String> = emptyMap(),
+        uriFor: (Track) -> String
+    ) {
         if (tracks.isEmpty()) return
+        _playbackError.value = null
+        _isResolving.value = false
         _userQueuedIds.value = emptySet()
         resetHistory()
         queue = tracks
         uris = tracks.associate { it.id to uriFor(it) }
+        mimeTypes = buildMap {
+            tracks.forEach { track ->
+                val uri = uris[track.id].orEmpty()
+                PlaybackUrlPolicy.mimeTypeForPlayback(uri, mimeTypesById[track.id])?.let { mime ->
+                    put(track.id, mime)
+                }
+            }
+        }
         _queue.value = tracks
-        val items = tracks.map { mediaItem(it, uris[it.id].orEmpty()) }
+        val items = tracks.map { mediaItem(it, uris[it.id].orEmpty(), mimeTypes[it.id]) }
         val safeIndex = startIndex.coerceIn(0, items.lastIndex)
         val startTrack = tracks[safeIndex]
         val resumePositionMs = if (pendingResumeTrackId == startTrack.id) {
@@ -511,48 +657,79 @@ object PlayerController {
         persistPlaybackPosition(startTrack, resumePositionMs)
         _positionMs.value = resumePositionMs
         _durationMs.value = (startTrack.durationSeconds * 1000L).coerceAtLeast(0L)
-        controller?.let { player ->
+        val player = activeController()
+        if (player != null) {
+            pendingPlay = null
             player.setMediaItems(items, safeIndex, resumePositionMs)
             player.prepare()
             player.play()
+        } else {
+            pendingPlay = {
+                activeController()?.let { p ->
+                    p.setMediaItems(items, safeIndex, resumePositionMs)
+                    p.prepare()
+                    p.play()
+                }
+            }
+            appContext?.let(::connect)
         }
     }
 
-    private fun mediaItem(track: Track, uri: String) = MediaItem.Builder()
-        .setUri(uri)
-        .setMediaId(track.id)
-        .setMediaMetadata(
-            MediaMetadata.Builder()
-                .setTitle(track.displayTitle)
-                .setArtist(track.displayArtist)
-                .build()
-        )
-        .build()
+    private fun mediaItem(track: Track, uri: String, mimeType: String? = null): MediaItem {
+        val parsedUri = if (uri.startsWith("/")) {
+            Uri.fromFile(File(uri))
+        } else {
+            Uri.parse(uri)
+        }
+        val builder = MediaItem.Builder()
+            .setUri(parsedUri)
+            .setMediaId(track.id)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(track.displayTitle)
+                    .setArtist(track.displayArtist)
+                    .build()
+            )
+        PlaybackUrlPolicy.mimeTypeForPlayback(uri, mimeType)?.let { effectiveMime ->
+            builder.setMimeType(effectiveMime)
+        }
+        return builder.build()
+    }
 
-    fun addToQueue(track: Track, resolvedUri: String? = null): Boolean {
-        val player = controller ?: return false
+    fun addToQueue(track: Track, resolvedUri: String? = null, mimeType: String? = null): Boolean {
+        val player = activeController() ?: return false
         val effectiveUri = resolvedUri?.takeIf { it.isNotBlank() }
             ?: uris[track.id]?.takeIf { it.isNotBlank() }
             ?: track.localPath.orEmpty()
         if (effectiveUri.isBlank()) return false
+        val effectiveMime = PlaybackUrlPolicy.mimeTypeForPlayback(
+            effectiveUri,
+            mimeType ?: mimeTypes[track.id]
+        )
 
         if (player.mediaItemCount == 0) {
             val current = _currentTrack.value
             val currentUri = if (queue.isNotEmpty() && current != null) {
                 uris[current.id]?.takeIf { it.isNotBlank() }
-                    ?: current.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+                    ?: current.localPath?.takeIf { it.isNotBlank() }
             } else {
                 null
             }
             if (current != null && !currentUri.isNullOrBlank()) {
+                val currentMime = PlaybackUrlPolicy.mimeTypeForPlayback(currentUri, mimeTypes[current.id])
                 val resumePos = _positionMs.value.coerceAtLeast(0L)
                 pendingResumeTrackId = null
                 pendingResumePositionMs = 0L
-                player.setMediaItem(mediaItem(current, currentUri), resumePos)
+                player.setMediaItem(mediaItem(current, currentUri, currentMime), resumePos)
                 player.prepare()
-                player.addMediaItem(mediaItem(track, effectiveUri))
+                player.addMediaItem(mediaItem(track, effectiveUri, effectiveMime))
                 queue = listOf(current, track)
                 uris = uris + (current.id to currentUri) + (track.id to effectiveUri)
+                mimeTypes = buildMap {
+                    putAll(mimeTypes)
+                    if (currentMime != null) put(current.id, currentMime) else remove(current.id)
+                    if (effectiveMime != null) put(track.id, effectiveMime) else remove(track.id)
+                }
                 _currentIndex.value = 0
                 _currentTrack.value = current
                 _userQueuedIds.value = _userQueuedIds.value + track.id
@@ -562,32 +739,39 @@ object PlayerController {
                 pendingResumePositionMs = 0L
                 queue = listOf(track)
                 uris = mapOf(track.id to effectiveUri)
+                mimeTypes = if (effectiveMime != null) mapOf(track.id to effectiveMime) else emptyMap()
                 _userQueuedIds.value = emptySet()
                 _currentIndex.value = 0
                 _currentTrack.value = track
                 _positionMs.value = 0L
                 _durationMs.value = (track.durationSeconds * 1000L).coerceAtLeast(0L)
                 _queue.value = queue
-                player.setMediaItem(mediaItem(track, effectiveUri))
+                player.setMediaItem(mediaItem(track, effectiveUri, effectiveMime))
                 player.prepare()
             }
             return true
         }
 
-        player.addMediaItem(mediaItem(track, effectiveUri))
+        player.addMediaItem(mediaItem(track, effectiveUri, effectiveMime))
         queue = queue + track
         uris = uris + (track.id to effectiveUri)
+        mimeTypes = if (effectiveMime != null) {
+            mimeTypes + (track.id to effectiveMime)
+        } else {
+            mimeTypes - track.id
+        }
         _userQueuedIds.value = _userQueuedIds.value + track.id
         _queue.value = queue
         return true
     }
 
     /** Replaces the item directly after the current one, or appends when at the end. */
-    fun replaceNext(track: Track, uri: String) {
-        val player = controller ?: return
+    fun replaceNext(track: Track, uri: String, mimeType: String? = null) {
+        val player = activeController() ?: return
         if (uri.isBlank()) return
         val insertAt = _currentIndex.value + 1
-        val item = mediaItem(track, uri)
+        val effectiveMime = PlaybackUrlPolicy.mimeTypeForPlayback(uri, mimeType)
+        val item = mediaItem(track, uri, effectiveMime)
         val evicted = queue.getOrNull(insertAt)
         if (insertAt < player.mediaItemCount) {
             player.removeMediaItem(insertAt)
@@ -600,8 +784,10 @@ object PlayerController {
         queue = newQueue
         val remainingIds = newQueue.map { it.id }
         var nextUris = uris
+        var nextMimeTypes = mimeTypes
         if (evicted != null && evicted.id != track.id && !QueueReorderPolicy.retainUriOnRemove(remainingIds, evicted.id)) {
             nextUris = nextUris - evicted.id
+            nextMimeTypes = nextMimeTypes - evicted.id
         }
         if (evicted != null && evicted.id != track.id &&
             !QueueReorderPolicy.retainUserQueuedOnRemove(remainingIds, _currentIndex.value, evicted.id)
@@ -609,15 +795,22 @@ object PlayerController {
             _userQueuedIds.value = _userQueuedIds.value - evicted.id
         }
         uris = nextUris + (track.id to uri)
+        mimeTypes = if (effectiveMime != null) {
+            nextMimeTypes + (track.id to effectiveMime)
+        } else {
+            nextMimeTypes - track.id
+        }
         _queue.value = queue
     }
 
     fun removeFromQueue(index: Int) {
-        val player = controller ?: return
+        val player = activeController() ?: return
         if (index !in queue.indices) return
         val removed = queue[index]
         val oldCurrent = _currentIndex.value
-        player.removeMediaItem(index)
+        if (index < player.mediaItemCount) {
+            player.removeMediaItem(index)
+        }
         val newQueue = queue.toMutableList().apply { removeAt(index) }
         queue = newQueue
         val newCurrent = when {
@@ -629,6 +822,7 @@ object PlayerController {
         val remainingIds = newQueue.map { it.id }
         if (!QueueReorderPolicy.retainUriOnRemove(remainingIds, removed.id)) {
             uris = uris - removed.id
+            mimeTypes = mimeTypes - removed.id
         }
         if (!QueueReorderPolicy.retainUserQueuedOnRemove(remainingIds, newCurrent, removed.id)) {
             _userQueuedIds.value = _userQueuedIds.value - removed.id
@@ -639,7 +833,10 @@ object PlayerController {
             _currentTrack.value = null
             _durationMs.value = 0L
             _positionMs.value = 0L
+            _isPlaying.value = false
+            _isBuffering.value = false
             player.stop()
+            player.clearMediaItems()
         } else if (index == oldCurrent) {
             val nextTrack = queue.getOrNull(newCurrent)
             _currentTrack.value = nextTrack
@@ -648,8 +845,71 @@ object PlayerController {
         }
     }
 
+    /** Safely removes all queue entries matching [ids], e.g. when downloaded files are deleted. */
+    fun removeTrackIdsFromQueue(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val matchingIndices = queue.indices.filter { queue[it].id in ids }
+        if (matchingIndices.isEmpty()) {
+            if (_currentTrack.value?.id in ids) {
+                _currentTrack.value = null
+                _currentIndex.value = -1
+                _positionMs.value = 0L
+                _durationMs.value = 0L
+            }
+        } else {
+            val player = activeController()
+            if (player != null) {
+                for (index in matchingIndices.asReversed()) {
+                    removeFromQueue(index)
+                }
+            } else {
+                val oldCurrent = _currentIndex.value
+                val oldCurrentId = queue.getOrNull(oldCurrent)?.id
+                val newQueue = queue.filterNot { it.id in ids }
+                val remainingIds = newQueue.map { it.id }
+                val removedBeforeCurrent = matchingIndices.count { it < oldCurrent }
+                val newCurrent = when {
+                    newQueue.isEmpty() -> -1
+                    oldCurrent >= 0 -> (oldCurrent - removedBeforeCurrent).coerceIn(0, newQueue.lastIndex)
+                    else -> 0
+                }
+                queue = newQueue
+                uris = uris.filterKeys { key -> key !in ids || QueueReorderPolicy.retainUriOnRemove(remainingIds, key) }
+                mimeTypes = mimeTypes.filterKeys { key ->
+                    key !in ids || QueueReorderPolicy.retainUriOnRemove(remainingIds, key)
+                }
+                _userQueuedIds.value = _userQueuedIds.value - ids
+                _queue.value = newQueue
+                _currentIndex.value = newCurrent
+                if (newQueue.isEmpty()) {
+                    _currentTrack.value = null
+                    _positionMs.value = 0L
+                    _durationMs.value = 0L
+                } else {
+                    val nextTrack = newQueue.getOrNull(newCurrent)
+                    _currentTrack.value = nextTrack
+                    if (oldCurrentId in ids) {
+                        _positionMs.value = 0L
+                        _durationMs.value = ((nextTrack?.durationSeconds ?: 0L) * 1000L).coerceAtLeast(0L)
+                    }
+                }
+            }
+        }
+        if (pendingResumeTrackId in ids) {
+            pendingResumeTrackId = null
+            pendingResumePositionMs = 0L
+        }
+        if (loadLastTrack()?.id in ids) {
+            prefs?.edit()
+                ?.remove(KEY_LAST_TRACK)
+                ?.remove(KEY_LAST_POSITION_TRACK_ID)
+                ?.remove(KEY_LAST_POSITION_MS)
+                ?.apply()
+        }
+    }
+
     fun moveQueueItem(from: Int, to: Int) {
-        val player = controller ?: return
+        val player = activeController() ?: return
         if (from !in queue.indices) return
         val target = to.coerceIn(0, queue.lastIndex)
         if (from == target) return
@@ -660,7 +920,7 @@ object PlayerController {
     }
 
     fun clearUpcomingQueue() {
-        val player = controller ?: return
+        val player = activeController() ?: return
         val currentIndex = _currentIndex.value
         if (currentIndex !in queue.indices) return
         val removeStart = currentIndex + 1
@@ -670,40 +930,62 @@ object PlayerController {
         val removedTracks = queue.drop(removeStart)
         val remainingIds = newQueue.map { it.id }
         val updatedUris = uris.toMutableMap()
+        val updatedMimeTypes = mimeTypes.toMutableMap()
         removedTracks.forEach { removed ->
             if (!QueueReorderPolicy.retainUriOnRemove(remainingIds, removed.id)) {
                 updatedUris.remove(removed.id)
+                updatedMimeTypes.remove(removed.id)
             }
         }
         uris = updatedUris.toMap()
+        mimeTypes = updatedMimeTypes.toMap()
         queue = newQueue
         _queue.value = newQueue
         _userQueuedIds.value = emptySet()
     }
 
     fun playPause() {
-        val player = controller
+        val player = activeController()
         if (player == null) {
             if (_currentTrack.value != null) {
                 pendingPlay = { playPause() }
+                appContext?.let(::connect)
             }
             return
         }
-        if (player.isPlaying) {
-            player.pause()
-        } else if (player.mediaItemCount == 0) {
-            _currentTrack.value?.let { track ->
-                val resume = onResumeRequested
-                if (resume != null) resume(track) else pendingPlay = { onResumeRequested?.invoke(track) }
+        when {
+            player.isPlaying -> player.pause()
+            player.mediaItemCount == 0 || player.playerError != null -> {
+                _playbackError.value = null
+                _currentTrack.value?.let { track ->
+                    val resume = onResumeRequested
+                    if (resume != null) {
+                        resume(track)
+                    } else {
+                        pendingPlay = { onResumeRequested?.invoke(track) }
+                    }
+                }
             }
-        } else {
-            player.play()
+            player.playbackState == Player.STATE_IDLE -> {
+                _playbackError.value = null
+                player.prepare()
+                player.play()
+            }
+            player.playbackState == Player.STATE_ENDED -> {
+                _playbackError.value = null
+                player.seekTo(0L)
+                player.play()
+            }
+            else -> {
+                _playbackError.value = null
+                player.play()
+            }
         }
     }
 
     /** Moves forward through previously heard songs before falling back to normal next. */
     fun next() {
-        val player = controller ?: return
+        val player = activeController() ?: return
         val target = historyTarget(1)
         val historyIndex = target?.let { queue.indexOfFirst { item -> item.id == it.second } } ?: -1
         if (target != null && historyIndex == _currentIndex.value) {
@@ -738,7 +1020,7 @@ object PlayerController {
     }
 
     fun nextInQueue() {
-        val player = controller ?: return
+        val player = activeController() ?: return
         if (queue.isEmpty()) return
         if (player.hasNextMediaItem()) {
             player.seekToNextMediaItem()
@@ -748,26 +1030,36 @@ object PlayerController {
     }
 
     /** Inserts a related track after the current item and immediately plays it. */
-    fun playNext(track: Track, uri: String) {
-        val player = controller ?: return
+    fun playNext(track: Track, uri: String, mimeType: String? = null) {
+        val player = activeController() ?: return
         if (uri.isBlank()) return
+        _playbackError.value = null
+        val effectiveMime = PlaybackUrlPolicy.mimeTypeForPlayback(uri, mimeType)
         val maxInsert = minOf(queue.size, player.mediaItemCount)
         val insertAt = (_currentIndex.value + 1).coerceIn(0, maxInsert)
-        player.addMediaItem(insertAt, mediaItem(track, uri))
+        player.addMediaItem(insertAt, mediaItem(track, uri, effectiveMime))
         queue = queue.toMutableList().apply { add(insertAt, track) }
         uris = uris + (track.id to uri)
+        mimeTypes = if (effectiveMime != null) {
+            mimeTypes + (track.id to effectiveMime)
+        } else {
+            mimeTypes - track.id
+        }
         _queue.value = queue
         _currentIndex.value = insertAt
         _currentTrack.value = track
         _positionMs.value = 0L
         _durationMs.value = (track.durationSeconds * 1000L).coerceAtLeast(0L)
         player.seekTo(insertAt, 0L)
+        if (player.playbackState == Player.STATE_IDLE) {
+            player.prepare()
+        }
         player.play()
     }
 
     /** Moves back through previously heard songs; at the start, restarts the current song. */
     fun previous() {
-        val player = controller ?: return
+        val player = activeController() ?: return
         val target = historyTarget(-1)
         if (target != null) {
             val index = queue.indexOfFirst { it.id == target.second }
@@ -783,24 +1075,32 @@ object PlayerController {
     }
 
     fun seekTo(ms: Long) {
-        controller?.seekTo(ms)
+        activeController()?.seekTo(ms)
         _positionMs.value = ms
     }
 
     fun playAtIndex(index: Int) {
-        val player = controller ?: return
+        val player = activeController() ?: return
         if (index in queue.indices) {
+            _playbackError.value = null
             player.seekTo(index, 0L)
+            if (player.playbackState == Player.STATE_IDLE) {
+                player.prepare()
+            }
             player.play()
         }
     }
 
     /** Plays an already queued track without inserting a duplicate media item. */
     fun playQueuedTrack(id: String): Boolean {
-        val player = controller ?: return false
+        val player = activeController() ?: return false
         val index = queue.indexOfFirst { it.id == id }
         if (index < 0) return false
+        _playbackError.value = null
         player.seekTo(index, 0L)
+        if (player.playbackState == Player.STATE_IDLE) {
+            player.prepare()
+        }
         player.play()
         return true
     }
@@ -820,7 +1120,7 @@ object PlayerController {
     }
 
     private fun syncShuffleMode() {
-        controller?.shuffleModeEnabled =
+        activeController()?.shuffleModeEnabled =
             PlaybackModePolicy.playerShuffleEnabled(_shuffle.value, _globalShuffle.value)
     }
 
@@ -829,7 +1129,7 @@ object PlayerController {
     fun setRepeat(enabled: Boolean) {
         _repeat.value = enabled
         prefs?.edit()?.putBoolean(KEY_REPEAT, enabled)?.apply()
-        controller?.repeatMode =
+        activeController()?.repeatMode =
             if (enabled && !onlineCollectionPlayback) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
     }
 
@@ -857,7 +1157,7 @@ object PlayerController {
         val clamped = PlaybackSpeedPolicy.clamp(speed)
         _playbackSpeed.value = clamped
         prefs?.edit()?.putFloat(KEY_PLAYBACK_SPEED, clamped)?.apply()
-        controller?.setPlaybackSpeed(clamped)
+        activeController()?.setPlaybackSpeed(clamped)
     }
 
     fun setSleepTimer(minutes: Long) {
@@ -904,7 +1204,7 @@ object PlayerController {
                 remaining--
                 _sleepRemainingSeconds.value = remaining
             }
-            controller?.pause()
+            activeController()?.pause()
             _sleepRemainingSeconds.value = 0
         }
     }
@@ -913,7 +1213,7 @@ object PlayerController {
         progressJob?.cancel()
         progressJob = scope.launch {
             while (true) {
-                controller?.let { syncProgress(it) }
+                activeController()?.let { syncProgress(it) }
                 delay(500)
             }
         }
@@ -933,6 +1233,21 @@ object PlayerController {
         }
     }
 
+    @OptIn(UnstableApi::class)
+    private fun extractHttpStatusCode(error: Throwable?): Int? {
+        var current = error
+        var depth = 0
+        while (current != null && depth < 8) {
+            if (current is HttpDataSource.InvalidResponseCodeException) {
+                return current.responseCode
+            }
+            current = current.cause
+            depth++
+        }
+        return null
+    }
+
+    private const val TAG = "OpenfyPlayer"
     private const val KEY_REPEAT = "repeat_playlist"
     private const val KEY_RECOMMENDATION_SCOPE = "recommendation_scope"
     private const val KEY_PLAYBACK_SPEED = "playback_speed"

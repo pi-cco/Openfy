@@ -10,6 +10,9 @@ internal class PlaybackRequestGate {
     }
 
     @Synchronized
+    fun current(): Long = latestRequest
+
+    @Synchronized
     fun runIfLatest(request: Long, action: () -> Unit): Boolean {
         if (request != latestRequest) return false
         action()
