@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -23,6 +24,58 @@ interface FavoriteTrackDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(track: FavoriteTrackEntity)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnore(tracks: List<FavoriteTrackEntity>)
+
     @Query("DELETE FROM favorite_tracks WHERE id = :id")
     suspend fun delete(id: String)
+
+    @Transaction
+    suspend fun replaceResolvedTrack(
+        oldTrackId: String,
+        newTrackId: String,
+        sourceUrl: String?,
+        thumbnailUrl: String?,
+        durationSeconds: Long
+    ) {
+        if (oldTrackId.isBlank() || newTrackId.isBlank()) return
+        val existingOld = find(oldTrackId) ?: return
+
+        if (oldTrackId == newTrackId) {
+            val updated = existingOld.copy(
+                sourceUrl = sourceUrl ?: existingOld.sourceUrl,
+                thumbnailUrl = thumbnailUrl ?: existingOld.thumbnailUrl,
+                durationSeconds = if (durationSeconds > 0L) durationSeconds else existingOld.durationSeconds
+            )
+            if (updated != existingOld) {
+                upsert(updated)
+            }
+            return
+        }
+
+        val existingNew = find(newTrackId)
+        if (existingNew != null) {
+            val merged = existingNew.copy(
+                sourceUrl = existingNew.sourceUrl ?: sourceUrl ?: existingOld.sourceUrl,
+                thumbnailUrl = existingNew.thumbnailUrl ?: thumbnailUrl ?: existingOld.thumbnailUrl,
+                durationSeconds = existingNew.durationSeconds.takeIf { it > 0L }
+                    ?: durationSeconds.takeIf { it > 0L }
+                    ?: existingOld.durationSeconds
+            )
+            if (merged != existingNew) {
+                upsert(merged)
+            }
+            delete(oldTrackId)
+        } else {
+            delete(oldTrackId)
+            upsert(
+                existingOld.copy(
+                    id = newTrackId,
+                    sourceUrl = sourceUrl ?: existingOld.sourceUrl,
+                    thumbnailUrl = thumbnailUrl ?: existingOld.thumbnailUrl,
+                    durationSeconds = if (durationSeconds > 0L) durationSeconds else existingOld.durationSeconds
+                )
+            )
+        }
+    }
 }

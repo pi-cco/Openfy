@@ -105,4 +105,95 @@ interface PlaylistDao {
             setTrackPosition(playlistId, trackId, index)
         }
     }
+
+    @Query("UPDATE playlist_tracks SET localPath = :localPath WHERE trackId = :trackId")
+    suspend fun updateLocalPath(trackId: String, localPath: String?)
+
+    @Query("SELECT * FROM playlist_tracks WHERE trackId = :trackId")
+    suspend fun findTrackEntries(trackId: String): List<PlaylistTrackEntity>
+
+    @Query("SELECT * FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId LIMIT 1")
+    suspend fun findTrackEntry(playlistId: String, trackId: String): PlaylistTrackEntity?
+
+    @Query("SELECT * FROM playlists WHERE id = :id LIMIT 1")
+    suspend fun findPlaylist(id: String): PlaylistEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertPlaylistIgnore(playlist: PlaylistEntity): Long
+
+    @Transaction
+    suspend fun replaceResolvedTrack(
+        oldTrackId: String,
+        newTrackId: String,
+        sourceUrl: String?,
+        thumbnailUrl: String?,
+        durationSeconds: Long,
+        localPath: String?
+    ) {
+        if (oldTrackId.isBlank() || newTrackId.isBlank()) return
+        val entries = findTrackEntries(oldTrackId)
+        if (entries.isEmpty()) return
+
+        if (oldTrackId == newTrackId) {
+            for (entry in entries) {
+                val updated = entry.copy(
+                    sourceUrl = sourceUrl ?: entry.sourceUrl,
+                    thumbnailUrl = thumbnailUrl ?: entry.thumbnailUrl,
+                    durationSeconds = if (durationSeconds > 0L) durationSeconds else entry.durationSeconds,
+                    localPath = localPath ?: entry.localPath
+                )
+                if (updated != entry) {
+                    addTrack(updated)
+                }
+            }
+            return
+        }
+
+        for (entry in entries) {
+            val existingNew = findTrackEntry(entry.playlistId, newTrackId)
+            if (existingNew != null) {
+                val merged = existingNew.copy(
+                    sourceUrl = existingNew.sourceUrl ?: sourceUrl ?: entry.sourceUrl,
+                    thumbnailUrl = existingNew.thumbnailUrl ?: thumbnailUrl ?: entry.thumbnailUrl,
+                    durationSeconds = existingNew.durationSeconds.takeIf { it > 0L }
+                        ?: durationSeconds.takeIf { it > 0L }
+                        ?: entry.durationSeconds,
+                    localPath = existingNew.localPath ?: localPath ?: entry.localPath
+                )
+                if (merged != existingNew) {
+                    addTrack(merged)
+                }
+                removeTrack(entry.playlistId, oldTrackId)
+            } else {
+                removeTrack(entry.playlistId, oldTrackId)
+                addTrack(
+                    entry.copy(
+                        trackId = newTrackId,
+                        sourceUrl = sourceUrl ?: entry.sourceUrl,
+                        thumbnailUrl = thumbnailUrl ?: entry.thumbnailUrl,
+                        durationSeconds = if (durationSeconds > 0L) durationSeconds else entry.durationSeconds,
+                        localPath = localPath ?: entry.localPath
+                    )
+                )
+            }
+        }
+    }
+
+    @Transaction
+    suspend fun upsertPlaylistWithTracks(
+        playlist: PlaylistEntity,
+        tracks: List<PlaylistTrackEntity>
+    ): Int {
+        insertPlaylistIgnore(playlist)
+        if (tracks.isEmpty()) return 0
+        val existingIds = tracksOnce(playlist.id).mapTo(HashSet()) { it.trackId }
+        var pos = nextPosition(playlist.id)
+        var added = 0
+        for (track in tracks) {
+            if (track.trackId.isBlank() || !existingIds.add(track.trackId)) continue
+            addTrack(track.copy(playlistId = playlist.id, position = pos++))
+            added++
+        }
+        return added
+    }
 }
