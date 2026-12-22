@@ -14,6 +14,9 @@ android {
         targetSdk = 34
         versionCode = 3
         versionName = "1.0.2"
+
+        buildConfigField("String", "GITHUB_OWNER", "\"pi-cco\"")
+        buildConfigField("String", "GITHUB_REPO", "\"Openfy\"")
     }
 
     buildTypes {
@@ -33,6 +36,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.15"
