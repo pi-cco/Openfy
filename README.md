@@ -40,7 +40,12 @@ No ads. No subscriptions. No social clutter. Just your music.
 - **Complete album tracklists** — downloaded albums also show missing tracks (dimmed, with **Download** and **3-dots**). Automatic album playback only queues **downloaded** songs; tapping a missing track directly streams just that song.
 - **Artist pages** — preview up to 5 online albums not yet downloaded, expand with **Load all**, and refresh on demand (7-day local metadata cache).
 - **Playlists & Favourites** — create, rename, reorder, filter in-playlist, and **Download missing** tracks.
+- **Playlist importing** — import public **Spotify**, **YouTube Music**, and **YouTube** playlists via URL while preserving track order, artwork, and metadata, avoiding duplicates, and linking tracks already downloaded locally.
+- **Spotify export migration** — automatically detects legitimately accessible Spotify export files (`Playlist*.json`, `YourLibrary.json`, GDPR/Exportify `.zip`, `.csv`, `.m3u/.m3u8`) on first launch without touching private Spotify app data, remembers declined prompts, supports manual file picking via Android's document picker, and resumes interrupted migrations safely.
 - **Editable metadata** — update album and genre per downloaded song.
+
+### 🔄 In-App Updates
+- **GitHub Releases auto-updater** — checks stable releases asynchronously on startup (respecting Offline only and configurable in **Settings → APP UPDATES**), shows changelog and download progress, verifies APK size, SHA-256 digest, package ID, and signing key compatibility, and hands off to Android's package installer via `FileProvider`.
 
 ### 🔍 Search & Low-Data Discovery
 - **YouTube & YouTube Music search** without an official API key, upload-age filtering, long-press multi-select, and direct artist navigation.
@@ -61,8 +66,8 @@ No ads. No subscriptions. No social clutter. Just your music.
 
 1. **Search:** InnerTube (YouTube Music) with parallel category queries and NewPipeExtractor fallback.
 2. **Metadata & Discography:** Deezer API (exact-artist discography, album tracklists, genres) cached locally for 7 days.
-3. **Resolve:** Invidious public JSON API with Cobalt, Vevioz, and NewPipe direct stream fallbacks.
-4. **Stream & Cache:** Cached in `cacheDir` and played by Media3 ExoPlayer.
+3. **Resolve:** NewPipe direct audio stream with fast reachability probe and audio-only HLS VOD fallback, followed by Invidious and online converter fallbacks with automatic one-shot playback error recovery.
+4. **Stream & Cache:** Streamed via Media3 ExoPlayer (with HLS support) and cached in `cacheDir` (local downloaded files bypass the stream cache).
 5. **Download:** Saved in its native audio container (`.m4a`, `.webm`, `.ogg`, or `.mp3`) inside the app-owned Music directory (`Android/data/com.openspotify.app/files/Music/OpenSpotify`) on Internal storage or your SD card.
 
 ---
