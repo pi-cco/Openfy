@@ -71,6 +71,53 @@ class UpdateCheckPolicyTest {
             )
         )
 
+        // Conditional ETag cache allows a startup check inside the cooldown
+        assertTrue(
+            UpdateCheckPolicy.shouldAutoCheck(
+                autoCheckEnabled = true,
+                offlineOnly = false,
+                hasNetwork = true,
+                nowMs = base + 1L,
+                lastCheckAtMs = base,
+                rateLimitResetMs = 0L,
+                hasConditionalCache = true
+            )
+        )
+        // ...but still respects the toggle, offline mode, network and rate limiting
+        assertFalse(
+            UpdateCheckPolicy.shouldAutoCheck(
+                autoCheckEnabled = false,
+                offlineOnly = false,
+                hasNetwork = true,
+                nowMs = base + 1L,
+                lastCheckAtMs = base,
+                rateLimitResetMs = 0L,
+                hasConditionalCache = true
+            )
+        )
+        assertFalse(
+            UpdateCheckPolicy.shouldAutoCheck(
+                autoCheckEnabled = true,
+                offlineOnly = true,
+                hasNetwork = true,
+                nowMs = base + 1L,
+                lastCheckAtMs = base,
+                rateLimitResetMs = 0L,
+                hasConditionalCache = true
+            )
+        )
+        assertFalse(
+            UpdateCheckPolicy.shouldAutoCheck(
+                autoCheckEnabled = true,
+                offlineOnly = false,
+                hasNetwork = true,
+                nowMs = base + 1L,
+                lastCheckAtMs = base,
+                rateLimitResetMs = base + sixHours,
+                hasConditionalCache = true
+            )
+        )
+
         // At 6-hour cooldown boundary
         assertTrue(
             UpdateCheckPolicy.shouldAutoCheck(

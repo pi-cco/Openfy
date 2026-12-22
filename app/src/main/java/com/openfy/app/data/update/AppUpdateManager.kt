@@ -83,7 +83,9 @@ class AppUpdateManager(
                 hasNetwork = hasNet,
                 nowMs = now,
                 lastCheckAtMs = prefs.lastCheckAtMs,
-                rateLimitResetMs = prefs.rateLimitResetMs
+                rateLimitResetMs = prefs.rateLimitResetMs,
+                hasConditionalCache = !prefs.etag.isNullOrBlank() &&
+                    !prefs.cachedReleasesJson.isNullOrBlank()
             )
             if (!allowed) return
         } else {

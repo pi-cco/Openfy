@@ -11,6 +11,11 @@ object UpdateCheckPolicy {
     const val DEFAULT_CHECK_COOLDOWN_MS: Long = 6L * 60L * 60L * 1000L // 6 hours
     const val DEFAULT_SNOOZE_DURATION_MS: Long = 24L * 60L * 60L * 1000L // 24 hours
 
+    /**
+     * [hasConditionalCache] allows a cheap conditional (`If-None-Match`) startup check inside
+     * the normal [cooldownMs]: an unchanged release list returns 304, while a newly published
+     * release returns 200 and prompts immediately instead of waiting up to six hours.
+     */
     fun shouldAutoCheck(
         autoCheckEnabled: Boolean,
         offlineOnly: Boolean,
@@ -18,12 +23,14 @@ object UpdateCheckPolicy {
         nowMs: Long,
         lastCheckAtMs: Long,
         rateLimitResetMs: Long,
-        cooldownMs: Long = DEFAULT_CHECK_COOLDOWN_MS
+        cooldownMs: Long = DEFAULT_CHECK_COOLDOWN_MS,
+        hasConditionalCache: Boolean = false
     ): Boolean {
         if (!autoCheckEnabled) return false
         if (offlineOnly) return false
         if (!hasNetwork) return false
         if (rateLimitResetMs > 0L && nowMs < rateLimitResetMs) return false
+        if (hasConditionalCache) return true
         if (lastCheckAtMs > 0L && nowMs >= lastCheckAtMs && (nowMs - lastCheckAtMs) < cooldownMs) {
             return false
         }
