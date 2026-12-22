@@ -1,11 +1,14 @@
 package com.openspotify.app.ui
 
 import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -34,20 +37,27 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.openspotify.app.data.download.DownloadQueueManager
+import com.openspotify.app.data.update.AppUpdateInstaller
 import com.openspotify.app.player.PlayerController
 
 class MainActivity : ComponentActivity() {
@@ -63,11 +73,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         DownloadQueueManager.resumePendingIfAny(this)
-        val permissions = mutableListOf<String>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+        if (savedInstanceState == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                requestPermissions.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+            }
         }
-        if (permissions.isNotEmpty()) requestPermissions.launch(permissions.toTypedArray())
 
         setContent {
             AppTheme {
@@ -79,7 +93,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (isFinishing) {
+        if (isFinishing && !PlayerController.isPlaying.value) {
             PlayerController.release()
         }
         super.onDestroy()
@@ -89,10 +103,17 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AppShell() {
     val nav = rememberNavController()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val vm: AppViewModel = viewModel()
     val backStackEntry by nav.currentBackStackEntryAsState()
     val route = (backStackEntry?.destination?.route ?: "home").substringBefore("/")
     val currentTrack by PlayerController.currentTrack.collectAsState()
+    val showImportSheet by vm.showImportSheet.collectAsState()
+    val importUiState by vm.importUiState.collectAsState()
+    val offlineOnly by vm.offlineOnly.collectAsState()
+    val migrationDialogState by vm.migrationDialogState.collectAsState()
+    val updateState by vm.updateState.collectAsState()
     val showBottomChrome = route != "player"
     val navBarInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bottomOverlayPadding by animateDpAsState(
@@ -105,9 +126,31 @@ private fun AppShell() {
         label = "bottom-overlay-padding"
     )
 
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        vm.onReturnedFromUnknownSourcesSettings()
+    }
+
     DisposableEffect(Unit) {
         PlayerController.connect(nav.context.applicationContext)
         onDispose { }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                PlayerController.connect(context.applicationContext)
+                vm.onReturnedFromUnknownSourcesSettings()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(Unit) {
+        vm.checkFirstLaunchMigration()
+        vm.checkForUpdatesOnStartup()
     }
 
     CompositionLocalProvider(LocalBottomOverlayPadding provides bottomOverlayPadding) {
@@ -137,11 +180,11 @@ private fun AppShell() {
                         slideOutHorizontally(targetOffsetX = { it / 6 }, animationSpec = tween(220)) + fadeOut(tween(160))
                     }
                 ) { entry ->
-                    ArtistScreen(vm, nav, Uri.decode(entry.arguments?.getString("artistName").orEmpty()))
+                    ArtistScreen(vm, nav, entry.arguments?.getString("artistName").orEmpty())
                 }
                 composable("search") { SearchScreen(vm, nav) }
                 composable("library") { LibraryScreen(vm, nav) }
-                composable("favourites") { FavouritesScreen(vm, null) }
+                composable("favourites") { FavouritesScreen(vm, nav, null) }
                 composable(
                     route = "favourites/{playlistId}",
                     enterTransition = {
@@ -151,7 +194,7 @@ private fun AppShell() {
                         slideOutHorizontally(targetOffsetX = { it / 6 }, animationSpec = tween(220)) + fadeOut(tween(160))
                     }
                 ) { entry ->
-                    FavouritesScreen(vm, entry.arguments?.getString("playlistId"))
+                    FavouritesScreen(vm, nav, entry.arguments?.getString("playlistId"))
                 }
                 composable(
                     route = "player",
@@ -221,4 +264,49 @@ private fun AppShell() {
 
     DuplicateChoiceDialog(vm)
     SettingsDialog(vm)
+    ImportPlaylistSheet(
+        visible = showImportSheet,
+        offlineOnly = offlineOnly,
+        uiState = importUiState,
+        onImportUrl = vm::importPlaylistUrl,
+        onImportExportUris = vm::importSpotifyExportUris,
+        onOpenPlaylist = { playlistId ->
+            vm.closeImportSheet()
+            nav.navigate("favourites/$playlistId")
+        },
+        onClearState = vm::clearImportState,
+        onDismiss = vm::closeImportSheet
+    )
+    SpotifyMigrationDialog(
+        state = migrationDialogState,
+        onAcceptImport = vm::startSpotifyMigration,
+        onDeclineNotNow = vm::declineSpotifyMigration,
+        onResumeMigration = vm::startSpotifyMigration,
+        onDismissResume = vm::dismissPendingMigration,
+        onCancelMigration = vm::cancelSpotifyMigration,
+        onDone = vm::clearMigrationDialog
+    )
+    UpdateDialog(
+        state = updateState,
+        installedVersion = vm.installedVersionName,
+        onDownload = vm::startUpdateDownload,
+        onCancelDownload = vm::cancelUpdateDownload,
+        onInstall = vm::installReadyUpdate,
+        onRequestInstallPermission = {
+            runCatching {
+                unknownSourcesLauncher.launch(AppUpdateInstaller.createUnknownSourcesSettingsIntent(context))
+            }
+        },
+        onSnooze = vm::snoozeUpdate,
+        onSkipVersion = vm::skipUpdateVersion,
+        onRetryCheck = vm::checkForUpdatesManual,
+        onOpenReleaseUrl = { url ->
+            runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        },
+        onDismiss = vm::dismissUpdateSheet
+    )
 }

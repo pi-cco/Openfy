@@ -1,5 +1,6 @@
 package com.openspotify.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
@@ -65,24 +67,41 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.navigation.NavController
 import com.openspotify.app.data.db.FavoriteTrackEntity
 import com.openspotify.app.data.db.PlaylistSummary
 import com.openspotify.app.data.db.PlaylistTrackEntity
 import com.openspotify.app.data.model.Track
 import com.openspotify.app.player.PlayerController
-import java.io.File
 
 private const val LIKED_PLAYLIST_ID = "__liked__"
 
 @Composable
-fun FavouritesScreen(vm: AppViewModel, initialPlaylistId: String? = null) {
+fun FavouritesScreen(
+    vm: AppViewModel,
+    nav: NavController? = null,
+    initialPlaylistId: String? = null
+) {
     val favorites by vm.favoriteTracks.collectAsState(initial = emptyList())
-    val playlists by vm.playlists.collectAsState(initial = emptyList())
+    val playlistsState by vm.playlists.collectAsState(initial = null)
+    val playlists = playlistsState.orEmpty()
     var openKey by remember(initialPlaylistId) { mutableStateOf(initialPlaylistId) }
     var showCreate by remember { mutableStateOf(false) }
     var renamingPlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
     var optionsPlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
     val bottomPadding = LocalBottomOverlayPadding.current
+
+    fun handleDetailBack() {
+        if (initialPlaylistId != null && nav != null) {
+            nav.popBackStack()
+        } else {
+            openKey = null
+        }
+    }
+
+    BackHandler(enabled = openKey != null) {
+        handleDetailBack()
+    }
 
     val likedOpen = openKey == LIKED_PLAYLIST_ID
     val openPlaylist = playlists.firstOrNull { it.id == openKey }
@@ -90,20 +109,25 @@ fun FavouritesScreen(vm: AppViewModel, initialPlaylistId: String? = null) {
     when {
         likedOpen -> LikedSongsDetail(
             vm = vm,
-            onBack = { openKey = null },
+            onBack = ::handleDetailBack,
             bottomPadding = bottomPadding
         )
         openPlaylist != null -> PlaylistDetail(
             vm = vm,
             playlist = openPlaylist,
-            onBack = { openKey = null },
+            onBack = ::handleDetailBack,
             onRename = { renamingPlaylist = openPlaylist },
             onDelete = {
                 vm.deletePlaylist(openPlaylist.id)
-                openKey = null
+                handleDetailBack()
             },
             bottomPadding = bottomPadding
         )
+        initialPlaylistId != null && playlistsState == null -> {
+            OpenfyAmbientBackground(accent = OpenfyColors.PrimaryAccent, accentAlpha = 0.20f) {
+                Box(Modifier.fillMaxSize())
+            }
+        }
         else -> {
             OpenfyAmbientBackground(accent = OpenfyColors.PrimaryAccent, accentAlpha = 0.20f) {
                 LazyColumn(
@@ -206,50 +230,94 @@ fun FavouritesScreen(vm: AppViewModel, initialPlaylistId: String? = null) {
                         SectionHeading(
                             title = "Playlists",
                             action = {
-                                OpenfyPillChip(
-                                    label = "New",
-                                    leadingIcon = Icons.Rounded.Add,
-                                    selected = false,
-                                    onClick = { showCreate = true },
-                                    height = 32.dp
-                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OpenfyPillChip(
+                                        label = "Import",
+                                        leadingIcon = Icons.Rounded.Link,
+                                        selected = false,
+                                        onClick = { vm.openImportSheet() },
+                                        height = 32.dp
+                                    )
+                                    OpenfyPillChip(
+                                        label = "New",
+                                        leadingIcon = Icons.Rounded.Add,
+                                        selected = false,
+                                        onClick = { showCreate = true },
+                                        height = 32.dp
+                                    )
+                                }
                             }
                         )
                     }
 
                     if (playlists.isEmpty()) {
                         item(key = "pl-empty") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(OpenfyColors.CardSurface)
-                                    .clickable { showCreate = true }
-                                    .padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
                                     modifier = Modifier
-                                        .size(50.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(OpenfyColors.PrimaryAccent.copy(alpha = 0.16f)),
-                                    contentAlignment = Alignment.Center
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(OpenfyColors.CardSurface)
+                                        .clickable { showCreate = true }
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Rounded.Add, contentDescription = null, tint = OpenfyColors.BrightHighlight, modifier = Modifier.size(26.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(50.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(OpenfyColors.PrimaryAccent.copy(alpha = 0.16f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.Add, contentDescription = null, tint = OpenfyColors.BrightHighlight, modifier = Modifier.size(26.dp))
+                                    }
+                                    Spacer(Modifier.width(14.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Create your first playlist",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = OpenfyColors.TextPrimary
+                                        )
+                                        Text(
+                                            text = "Group downloaded and streamed tracks",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = OpenfyColors.TextSecondary
+                                        )
+                                    }
                                 }
-                                Spacer(Modifier.width(14.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Create your first playlist",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = OpenfyColors.TextPrimary
-                                    )
-                                    Text(
-                                        text = "Group downloaded and streamed tracks",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = OpenfyColors.TextSecondary
-                                    )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(OpenfyColors.CardSurface)
+                                        .clickable { vm.openImportSheet() }
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(50.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(OpenfyColors.PrimaryAccent.copy(alpha = 0.16f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.Link, contentDescription = null, tint = OpenfyColors.BrightHighlight, modifier = Modifier.size(24.dp))
+                                    }
+                                    Spacer(Modifier.width(14.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Import a playlist",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = OpenfyColors.TextPrimary
+                                        )
+                                        Text(
+                                            text = "Paste a Spotify or YouTube link, or import an export file",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = OpenfyColors.TextSecondary
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -346,11 +414,12 @@ private fun LikedSongsDetail(
     var optionsTarget by remember { mutableStateOf<FavoriteTrackEntity?>(null) }
     var searchText by remember { mutableStateOf("") }
 
+    val trackFileSizes by vm.trackFileSizes.collectAsState()
     val downloadedById = remember(downloads) { downloads.associateBy { it.id } }
-    val missingTracks = remember(favorites, downloadedById) {
+    val missingTracks = remember(favorites, downloadedById, trackFileSizes) {
         favorites.filter { fav ->
             val dl = downloadedById[fav.id]
-            dl == null || !File(dl.localPath).exists()
+            dl == null || (trackFileSizes[dl.id] ?: 0L) <= 0L
         }.map { it.toTrack() }
     }
     val query = searchText.trim()
@@ -463,7 +532,7 @@ private fun LikedSongsDetail(
                 }
                 else -> items(filteredFavorites, key = { it.id }) { favorite ->
                     val downloaded = downloadedById[favorite.id]
-                    val isDownloaded = downloaded != null && File(downloaded.localPath).exists()
+                    val isDownloaded = downloaded != null && (trackFileSizes[downloaded.id] ?: 0L) > 0L
                     val track = favorite.toTrackWithPath(downloaded?.localPath)
                     val isCurrent = currentTrack?.id == favorite.id
                     Row(
@@ -532,7 +601,7 @@ private fun LikedSongsDetail(
 
     optionsTarget?.let { favorite ->
         val downloaded = downloadedById[favorite.id]
-        val isDownloaded = downloaded != null && File(downloaded.localPath).exists()
+        val isDownloaded = downloaded != null && (trackFileSizes[downloaded.id] ?: 0L) > 0L
         val track = favorite.toTrackWithPath(downloaded?.localPath)
         TrackOptionsSheet(
             title = favorite.title,
@@ -577,8 +646,9 @@ private fun PlaylistDetail(
     var reorderMode by remember { mutableStateOf(false) }
     var optionsItem by remember { mutableStateOf<Pair<Int, PlaylistTrackEntity>?>(null) }
 
-    val downloadedIds = remember(downloads) {
-        downloads.filter { File(it.localPath).exists() }.mapTo(mutableSetOf()) { it.id }
+    val trackFileSizes by vm.trackFileSizes.collectAsState()
+    val downloadedIds = remember(downloads, trackFileSizes) {
+        downloads.filter { (trackFileSizes[it.id] ?: 0L) > 0L }.mapTo(mutableSetOf()) { it.id }
     }
     val missingTracks = remember(tracks, downloadedIds) {
         tracks.filter { it.trackId !in downloadedIds && !it.sourceUrl.isNullOrBlank() }
@@ -873,6 +943,7 @@ private fun CreatePlaylistSheet(
                 OpenfyTonalPillButton("Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
                 OpenfyPrimaryPillButton(
                     text = "Create",
+                    enabled = name.trim().isNotBlank(),
                     onClick = { vm.createPlaylist(name) { id -> onCreated(id); onDismiss() } },
                     modifier = Modifier.weight(1f)
                 )

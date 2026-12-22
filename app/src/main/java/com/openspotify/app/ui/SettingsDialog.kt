@@ -2,6 +2,8 @@
 
 package com.openspotify.app.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,12 +26,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speaker
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -51,8 +60,11 @@ import com.openspotify.app.data.model.DownloadNetworkMode
 import com.openspotify.app.data.model.DownloadQuality
 import com.openspotify.app.data.model.DuplicateChoice
 import com.openspotify.app.data.model.StreamingQuality
+import com.openspotify.app.data.update.UpdateUiState
 import com.openspotify.app.player.PlaybackSettings
 import com.openspotify.app.player.PlayerController
+import java.text.DateFormat
+import java.util.Date
 import kotlin.math.roundToInt
 
 /** Modern Spotify-style Settings bottom sheet using inline pill pickers instead of dropdown forms. */
@@ -96,8 +108,19 @@ fun SettingsDialog(vm: AppViewModel) {
     val storageMoveProgress by vm.storageMoveProgress.collectAsState()
     val crossfadeSeconds by PlayerController.crossfadeSeconds.collectAsState()
     val playbackCacheBytes by vm.playbackCacheBytes.collectAsState()
+    val autoCheckUpdates by vm.autoCheckUpdates.collectAsState()
+    val updateState by vm.updateState.collectAsState()
+    val lastUpdateCheckAtMs by vm.lastUpdateCheckAtMs.collectAsState()
     var clearedHistoryNotice by remember { mutableStateOf(false) }
     val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.84f).dp
+    val exportFilePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            vm.setShowSettings(false)
+            vm.importSpotifyExportUris(uris)
+        }
+    }
 
     LaunchedEffect(show) {
         if (show) {
@@ -266,7 +289,7 @@ fun SettingsDialog(vm: AppViewModel) {
                             color = if (sdUnavailable) MaterialTheme.colorScheme.error else OpenfyColors.TextSecondary
                         )
                         Spacer(Modifier.height(10.dp))
-                        storageOptions.forEachIndexed { idx, option ->
+                        storageOptions.forEach { option ->
                             val isSelected = option.id == activeOption?.id
                             val freeLabel = formatSettingsBytes(option.freeBytes)
                             androidx.compose.foundation.layout.Row(
@@ -303,6 +326,86 @@ fun SettingsDialog(vm: AppViewModel) {
                         },
                         onSelect = vm::setDuplicateChoice
                     )
+                }
+
+                SettingsGroup(title = "IMPORT & MIGRATION") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Import playlist from URL",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = OpenfyColors.TextPrimary
+                            )
+                            Text(
+                                text = "Spotify, YouTube, or YouTube Music link",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OpenfyColors.TextSecondary
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        OpenfyTonalPillButton(
+                            text = "Import",
+                            icon = Icons.Rounded.Link,
+                            onClick = {
+                                vm.setShowSettings(false)
+                                vm.openImportSheet()
+                            }
+                        )
+                    }
+                    HorizontalDivider(color = OpenfyColors.HairlineDivider, modifier = Modifier.padding(vertical = 12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Spotify data export",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = OpenfyColors.TextPrimary
+                            )
+                            Text(
+                                text = "Pick .zip, Playlist1.json, YourLibrary.json, .csv, or .m3u",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OpenfyColors.TextSecondary
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        OpenfyTonalPillButton(
+                            text = "Pick file",
+                            icon = Icons.Rounded.FolderOpen,
+                            onClick = { exportFilePicker.launch(arrayOf("*/*")) }
+                        )
+                    }
+                    HorizontalDivider(color = OpenfyColors.HairlineDivider, modifier = Modifier.padding(vertical = 12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Scan device for exports",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = OpenfyColors.TextPrimary
+                            )
+                            Text(
+                                text = "Look for accessible Spotify export files",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OpenfyColors.TextSecondary
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        OpenfyTonalPillButton(
+                            text = "Scan",
+                            icon = Icons.Rounded.Search,
+                            onClick = {
+                                vm.setShowSettings(false)
+                                vm.scanDeviceForSpotifyExports()
+                            }
+                        )
+                    }
                 }
 
                 SettingsGroup(title = "STORAGE") {
@@ -358,6 +461,110 @@ fun SettingsDialog(vm: AppViewModel) {
                             },
                             enabled = !clearedHistoryNotice
                         )
+                    }
+                }
+
+                SettingsGroup(title = "APP UPDATES") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Check for updates automatically",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = OpenfyColors.TextPrimary
+                            )
+                            Text(
+                                text = "Check GitHub Releases on app startup",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OpenfyColors.TextSecondary
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Switch(
+                            checked = autoCheckUpdates,
+                            onCheckedChange = vm::setAutoCheckUpdates,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.Black,
+                                checkedTrackColor = OpenfyColors.BrightHighlight,
+                                uncheckedThumbColor = OpenfyColors.TextSecondary,
+                                uncheckedTrackColor = OpenfyColors.InteractiveSurface,
+                                uncheckedBorderColor = Color.Transparent
+                            )
+                        )
+                    }
+                    HorizontalDivider(color = OpenfyColors.HairlineDivider, modifier = Modifier.padding(vertical = 12.dp))
+                    val isChecking = updateState is UpdateUiState.Checking
+                    val hasPendingUpdate = updateState is UpdateUiState.Available ||
+                        updateState is UpdateUiState.Downloading ||
+                        updateState is UpdateUiState.Verifying ||
+                        updateState is UpdateUiState.ReadyToInstall ||
+                        updateState is UpdateUiState.PermissionRequired ||
+                        updateState is UpdateUiState.SignatureMismatch
+                    val statusSubtitle = when (val st = updateState) {
+                        is UpdateUiState.Checking -> "Checking GitHub Releases…"
+                        is UpdateUiState.Available -> "Update available: ${st.release.tagName}"
+                        is UpdateUiState.Downloading -> {
+                            val pct = st.progressFraction?.let { "${(it * 100f).roundToInt()}%" } ?: ""
+                            "Downloading ${st.release.tagName} $pct".trim()
+                        }
+                        is UpdateUiState.Verifying -> "Verifying ${st.release.tagName}…"
+                        is UpdateUiState.ReadyToInstall -> "Ready to install ${st.release.tagName}"
+                        is UpdateUiState.PermissionRequired -> "Allow installs from this source to finish"
+                        is UpdateUiState.SignatureMismatch -> "Signing key mismatch on ${st.release.tagName}"
+                        is UpdateUiState.UpToDate -> "You're up to date"
+                        is UpdateUiState.Error -> st.message
+                        UpdateUiState.Idle -> if (lastUpdateCheckAtMs > 0L) {
+                            "Last checked ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(lastUpdateCheckAtMs))}"
+                        } else {
+                            "GitHub Releases (stable only)"
+                        }
+                    }
+                    val statusColor = when (updateState) {
+                        is UpdateUiState.Available,
+                        is UpdateUiState.Downloading,
+                        is UpdateUiState.Verifying,
+                        is UpdateUiState.ReadyToInstall,
+                        is UpdateUiState.UpToDate -> OpenfyColors.BrightHighlight
+                        is UpdateUiState.Error,
+                        is UpdateUiState.SignatureMismatch -> OpenfyColors.ErrorRed
+                        else -> OpenfyColors.TextSecondary
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Openfy v${vm.installedVersionName}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = OpenfyColors.TextPrimary
+                            )
+                            Text(
+                                text = statusSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = statusColor
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        if (hasPendingUpdate) {
+                            OpenfyPrimaryPillButton(
+                                text = "View",
+                                icon = Icons.Rounded.SystemUpdate,
+                                onClick = {
+                                    vm.setShowSettings(false)
+                                    vm.reopenUpdateSheet()
+                                }
+                            )
+                        } else {
+                            OpenfyTonalPillButton(
+                                text = if (isChecking) "Checking" else "Check",
+                                icon = Icons.Rounded.Refresh,
+                                enabled = !isChecking,
+                                onClick = { vm.checkForUpdatesManual() }
+                            )
+                        }
                     }
                 }
 

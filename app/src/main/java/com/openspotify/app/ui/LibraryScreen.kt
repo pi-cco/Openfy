@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
@@ -141,6 +142,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
     var optionsOnlineTrack by remember { mutableStateOf<Track?>(null) }
     var optionsPlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
     val albumCatalogTracks by vm.albumCatalogTracks.collectAsState()
+    val trackFileSizes by vm.trackFileSizes.collectAsState()
     val searchFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(searchOpen) {
@@ -184,7 +186,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                 .any { it.contains(query, ignoreCase = true) }
         }
     }
-    val totalBytes = remember(tracks) { tracks.sumOf { fileSize(it) } }
+    val totalBytes = remember(tracks, trackFileSizes) { tracks.sumOf { trackFileSizes[it.id] ?: 0L } }
     val totalPlays = remember(tracks) { tracks.sumOf { it.playCount } }
     val summary = remember(tracks.size, totalPlays, totalBytes) {
         buildString {
@@ -328,6 +330,28 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                         )
                     }
                 }
+            } else if (mode == "Playlists" && query.isBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${playlists.size} playlist${if (playlists.size == 1) "" else "s"}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = OpenfyColors.TextSecondary,
+                        modifier = Modifier.padding(start = 2.dp)
+                    )
+                    Spacer(Modifier.weight(1f))
+                    OpenfyPillChip(
+                        label = "Import",
+                        leadingIcon = Icons.Rounded.Link,
+                        selected = false,
+                        onClick = { vm.openImportSheet() },
+                        height = 34.dp
+                    )
+                }
             } else if ((mode != "Playlists" || query.isNotBlank()) && (tracks.isNotEmpty() || query.isNotBlank())) {
                 Row(
                     modifier = Modifier
@@ -374,10 +398,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                     OpenfyCircleIconButton(
                         icon = Icons.Rounded.Shuffle,
                         contentDescription = "Shuffle all",
-                        onClick = {
-                            vm.playLibrary(visibleTracks.shuffled())
-                            PlayerController.setShuffle(true)
-                        },
+                        onClick = { vm.playDownloadedTracks(visibleTracks, shuffle = true) },
                         enabled = visibleTracks.isNotEmpty(),
                         size = 40.dp,
                         iconSize = 20.dp
@@ -421,6 +442,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                     } else {
                         TrackList(
                             tracks = visibleTracks,
+                            fileSizes = trackFileSizes,
                             currentTrackId = currentTrack?.id,
                             isPlaying = isPlaying,
                             emptyText = "No songs to select.",
@@ -436,6 +458,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                     }
                     query.isNotBlank() -> TrackList(
                         tracks = visibleTracks,
+                        fileSizes = trackFileSizes,
                         currentTrackId = currentTrack?.id,
                         isPlaying = isPlaying,
                         emptyText = "No downloaded songs match \"$query\".",
@@ -448,6 +471,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                     else -> when (mode) {
                         "All" -> TrackList(
                             tracks = sortedTracks,
+                            fileSizes = trackFileSizes,
                             currentTrackId = currentTrack?.id,
                             isPlaying = isPlaying,
                             emptyText = "No downloads yet. Search online to save music for offline playback.",
@@ -468,7 +492,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                             emptyActionLabel = "Explore music",
                             onEmptyAction = { nav.navigate("search") { launchSingleTop = true } },
                             bottomPadding = bottomPadding,
-                            onOpen = { nav.navigate("artist/${Uri.encode(it.name)}") },
+                            onOpen = { if (it.name.isNotBlank()) nav.navigate("artist/${Uri.encode(it.name)}") },
                             onLongPress = { ids -> selectionMode = true; vm.addLibrarySelection(ids) },
                             onPlay = { vm.playLibrary(it.tracks) }
                         )
@@ -503,6 +527,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                         )
                         "Recent" -> TrackList(
                             tracks = recentTracks,
+                            fileSizes = trackFileSizes,
                             currentTrackId = currentTrack?.id,
                             isPlaying = isPlaying,
                             emptyText = "Nothing played yet.",
@@ -886,9 +911,6 @@ private fun AddSelectedToPlaylistSheet(
     }
 }
 
-private fun fileSize(track: DownloadedTrackEntity): Long =
-    runCatching { File(track.localPath).takeIf { it.exists() }?.length() ?: 0L }.getOrDefault(0L)
-
 private fun formatBytes(bytes: Long): String = when {
     bytes < 1024 -> "$bytes B"
     bytes < 1024 * 1024 -> "%.1f KB".format(bytes / 1024.0)
@@ -904,6 +926,7 @@ private fun TrackList(
     emptyText: String,
     bottomPadding: androidx.compose.ui.unit.Dp,
     onPlay: (List<DownloadedTrackEntity>, Int) -> Unit,
+    fileSizes: Map<String, Long> = emptyMap(),
     emptyActionLabel: String? = null,
     onEmptyAction: (() -> Unit)? = null,
     selectionMode: Boolean = false,
@@ -931,6 +954,7 @@ private fun TrackList(
         itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
             LibraryTrackRow(
                 track = track,
+                sizeBytes = fileSizes[track.id] ?: 0L,
                 isCurrent = currentTrackId == track.id,
                 isPlaying = isPlaying,
                 isFavorite = track.id in favoriteIds,
@@ -957,6 +981,7 @@ private fun SelectionGroupList(
     expandedGroups: Set<String> = emptySet(),
     onToggleExpanded: (String) -> Unit = {}
 ) {
+    val trackFileSizes by vm.trackFileSizes.collectAsState()
     if (groups.isEmpty()) {
         OpenfyEmptyState(
             icon = Icons.Rounded.SelectAll,
@@ -976,7 +1001,9 @@ private fun SelectionGroupList(
             val ids = remember(group.tracks) { group.tracks.map { it.id } }
             val selectedCount = ids.count { it in selected }
             val allSelected = selectedCount == ids.size && ids.isNotEmpty()
-            val groupBytes = remember(group.tracks) { group.tracks.sumOf { fileSize(it) } }
+            val groupBytes = remember(group.tracks, trackFileSizes) {
+                group.tracks.sumOf { trackFileSizes[it.id] ?: 0L }
+            }
             fun toggleGroup() {
                 if (allSelected) vm.removeLibrarySelection(ids) else vm.addLibrarySelection(ids)
             }
@@ -1372,7 +1399,9 @@ private fun PlaylistList(
         OpenfyEmptyState(
             icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
             title = "No playlists yet",
-            subtitle = "Create a playlist from the Favourites tab.",
+            subtitle = "Create a playlist in Favourites or import one from Spotify or YouTube.",
+            actionLabel = "Import playlist",
+            onAction = { vm.openImportSheet() },
             modifier = Modifier.padding(bottom = bottomPadding)
         )
         return
@@ -1383,8 +1412,10 @@ private fun PlaylistList(
     ) {
         items(playlists, key = { it.id }) { playlist ->
             var trackIds by remember(playlist.id, playlist.trackCount) { mutableStateOf<List<String>>(emptyList()) }
-            LaunchedEffect(playlist.id, selectionMode, selectedIds.size) {
-                trackIds = vm.playlistTrackIds(playlist.id)
+            LaunchedEffect(playlist.id, playlist.trackCount, selectionMode) {
+                if (selectionMode) {
+                    trackIds = vm.playlistTrackIds(playlist.id)
+                }
             }
             val selectedCount = trackIds.count { it in selectedIds }
             val allSelected = trackIds.isNotEmpty() && selectedCount == trackIds.size
@@ -1457,6 +1488,7 @@ private fun LibraryTrackRow(
     isPlaying: Boolean,
     onPlay: () -> Unit,
     onOpenOptions: () -> Unit,
+    sizeBytes: Long = 0L,
     isFavorite: Boolean = false,
     selectionMode: Boolean = false,
     checked: Boolean = false,
@@ -1464,7 +1496,6 @@ private fun LibraryTrackRow(
     onLongPress: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val sizeBytes = remember(track.id, track.localPath) { fileSize(track) }
     val subtitle = remember(track.artist, track.album, track.durationSeconds, sizeBytes) {
         buildList {
             add(track.artist)
