@@ -9,7 +9,7 @@ No ads. No subscriptions. No social clutter. Just your music.
 ![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
 ![Media3](https://img.shields.io/badge/Media3-ExoPlayer-4285F4?style=flat-square)
 ![Room](https://img.shields.io/badge/Database-Room%20v5-555555?style=flat-square)
-![Version](https://img.shields.io/badge/Version-1.0.5-111111?style=flat-square)
+![Version](https://img.shields.io/badge/Version-1.0.6-111111?style=flat-square)
 
 </div>
 
