@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import com.openspotify.app.R
 
 private data class NavDestination(
@@ -115,7 +116,13 @@ fun BottomNav(nav: NavController, current: String, onSearchReselect: () -> Unit 
                             if (dest.route == "search" && current == "search") {
                                 onSearchReselect()
                             } else if (current != dest.route) {
-                                nav.navigate(dest.route) { launchSingleTop = true }
+                                nav.navigate(dest.route) {
+                                    popUpTo(nav.graph.findStartDestination().id) {
+                                        saveState = true
+                                    }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
                             }
                         }
                     ),

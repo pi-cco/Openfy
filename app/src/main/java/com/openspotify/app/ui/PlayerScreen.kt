@@ -87,6 +87,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -136,6 +137,10 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
     val favoriteIds by vm.favoriteIds.collectAsState(initial = emptySet())
     val index by PlayerController.currentIndex.collectAsState()
     val playing by PlayerController.isPlaying.collectAsState()
+    val buffering by PlayerController.isBuffering.collectAsState()
+    val resolving by PlayerController.isResolving.collectAsState()
+    val playbackError by PlayerController.playbackError.collectAsState()
+    val isBusy = buffering || resolving
     val shuffle by PlayerController.shuffle.collectAsState()
     val globalShuffle by PlayerController.globalShuffle.collectAsState()
     val repeat by PlayerController.repeat.collectAsState()
@@ -396,13 +401,14 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
                     contentAlignment = Alignment.Center
                 ) {
                     AnimatedContent(
-                        targetState = current.id,
+                        targetState = current to artworkUrl,
+                        contentKey = { it.first.id },
                         transitionSpec = {
                             (fadeIn(tween(260)) + scaleIn(initialScale = 0.94f, animationSpec = tween(260))) togetherWith
                                 (fadeOut(tween(180)) + scaleOut(targetScale = 0.96f, animationSpec = tween(180)))
                         },
                         label = "player-art-swap"
-                    ) {
+                    ) { (visibleTrack, visibleArt) ->
                         val artShape = RoundedCornerShape(16.dp)
                         Box(
                             modifier = Modifier
@@ -423,12 +429,12 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
                                 .clip(artShape)
                         ) {
                             TrackArtwork(
-                                url = artworkUrl,
-                                fallbackUrl = current.thumbnailUrl,
+                                url = visibleArt ?: visibleTrack.thumbnailUrl,
+                                fallbackUrl = visibleTrack.thumbnailUrl,
                                 size = 420.dp,
                                 corner = 16.dp,
                                 modifier = Modifier.fillMaxSize(),
-                                contentDescription = "Artwork for ${current.displayTitle}"
+                                contentDescription = "Artwork for ${visibleTrack.displayTitle}"
                             )
                         }
                     }
@@ -506,6 +512,32 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
                     }
                 }
 
+                if (!playbackError.isNullOrBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(OpenfyColors.ErrorRed.copy(alpha = 0.16f))
+                            .border(0.75.dp, OpenfyColors.ErrorRed.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = playbackError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(onClick = { PlayerController.playPause() }) {
+                            Text("Retry", color = OpenfyColors.BrightHighlight, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+
                 Spacer(Modifier.height(14.dp))
 
                 // Sleek Spotify scrubber
@@ -565,6 +597,7 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
                     OpenfyPlayFab(
                         onClick = { PlayerController.playPause() },
                         playing = playing,
+                        loading = isBusy,
                         size = 68.dp,
                         containerColor = Color.White,
                         contentColor = Color.Black,
@@ -704,35 +737,37 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
                             val start = if (activeLyric >= 0) (activeLyric - 1).coerceAtLeast(0) else 0
                             val end = if (activeLyric >= 0) (activeLyric + 4).coerceAtMost(last) else 4.coerceAtMost(last)
                             for (i in start..end) {
-                                val line = lyricsState.lines[i]
-                                val active = lyricsState.timed && i == activeLyric
-                                val lineColor by animateColorAsState(
-                                    targetValue = when {
-                                        active -> Color.White
-                                        lyricsState.timed && i < activeLyric -> Color.White.copy(alpha = 0.42f)
-                                        else -> Color.White.copy(alpha = 0.68f)
-                                    },
-                                    animationSpec = tween(200),
-                                    label = "lyric-preview-$i"
-                                )
-                                Text(
-                                    text = line.text,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable(enabled = lyricsState.timed) {
-                                            pendingSeekTargetMs = line.timeMs
-                                            PlayerController.seekTo(line.timeMs)
-                                        }
-                                        .padding(vertical = 6.dp),
-                                    color = lineColor,
-                                    style = if (active) {
-                                        MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp, lineHeight = 25.sp)
-                                    } else {
-                                        MaterialTheme.typography.titleMedium.copy(fontSize = 16.5.sp, lineHeight = 23.sp)
-                                    },
-                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Bold
-                                )
+                                key(i) {
+                                    val line = lyricsState.lines[i]
+                                    val active = lyricsState.timed && i == activeLyric
+                                    val lineColor by animateColorAsState(
+                                        targetValue = when {
+                                            active -> Color.White
+                                            lyricsState.timed && i < activeLyric -> Color.White.copy(alpha = 0.42f)
+                                            else -> Color.White.copy(alpha = 0.68f)
+                                        },
+                                        animationSpec = tween(200),
+                                        label = "lyric-preview-$i"
+                                    )
+                                    Text(
+                                        text = line.text,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(enabled = lyricsState.timed) {
+                                                pendingSeekTargetMs = line.timeMs
+                                                PlayerController.seekTo(line.timeMs)
+                                            }
+                                            .padding(vertical = 6.dp),
+                                        color = lineColor,
+                                        style = if (active) {
+                                            MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp, lineHeight = 25.sp)
+                                        } else {
+                                            MaterialTheme.typography.titleMedium.copy(fontSize = 16.5.sp, lineHeight = 23.sp)
+                                        },
+                                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Bold
+                                    )
+                                }
                             }
                             if (!lyricsState.timed) {
                                 Spacer(Modifier.height(8.dp))
@@ -937,9 +972,10 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
     }
 
     if (showFullLyrics && lyricsState.lines.isNotEmpty() && current != null) {
+        val lyricScrollOffsetPx = with(LocalDensity.current) { -80.dp.roundToPx() }
         LaunchedEffect(activeLyric) {
             if (activeLyric >= 0) {
-                fullLyricListState.animateScrollToItem(activeLyric, -220)
+                fullLyricListState.animateScrollToItem(activeLyric, lyricScrollOffsetPx)
             }
         }
         Dialog(
@@ -1266,16 +1302,20 @@ private fun QueueList(
 
     Column(modifier) {
         entries.forEachIndexed { position, entry ->
+            val occurrenceKey = "${entry.track.id}#${entries.take(position).count { it.track.id == entry.track.id }}"
             val prev = entries.getOrNull(position - 1)?.index
             val next = entries.getOrNull(position + 1)?.index
-            QueueRow(
-                entry = entry,
-                position = position,
-                previousIndex = prev,
-                nextIndex = next,
-                onClick = { onTrackClick(entry.index) },
-                onOpenReorder = { sheetEntry = Triple(entry, prev, next) }
-            )
+            key(occurrenceKey) {
+                QueueRow(
+                    entry = entry,
+                    rowKey = occurrenceKey,
+                    position = position,
+                    previousIndex = prev,
+                    nextIndex = next,
+                    onClick = { onTrackClick(entry.index) },
+                    onOpenReorder = { sheetEntry = Triple(entry, prev, next) }
+                )
+            }
         }
     }
 
@@ -1315,6 +1355,7 @@ private fun QueueList(
 @Composable
 private fun QueueRow(
     entry: QueueEntry,
+    rowKey: String,
     position: Int,
     previousIndex: Int?,
     nextIndex: Int?,
@@ -1380,7 +1421,7 @@ private fun QueueRow(
             modifier = Modifier
                 .size(34.dp, 44.dp)
                 .clickable(onClick = onOpenReorder)
-                .pointerInput(index) {
+                .pointerInput(rowKey) {
                     detectDragGestures(
                         onDragEnd = { dragOffset = 0f },
                         onDragCancel = { dragOffset = 0f }

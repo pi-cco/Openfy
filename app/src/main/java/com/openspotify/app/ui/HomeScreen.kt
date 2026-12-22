@@ -44,7 +44,6 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
@@ -116,7 +115,7 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
 
     val openCardTarget: (HomeCard) -> Unit = { card ->
         when (card.kind) {
-            HomeKind.ARTIST -> nav.navigate("artist/${Uri.encode(card.title)}")
+            HomeKind.ARTIST -> if (card.title.isNotBlank()) nav.navigate("artist/${Uri.encode(card.title)}")
             HomeKind.PLAYLIST -> {
                 val id = card.playlistId
                 if (!id.isNullOrBlank()) nav.navigate("favourites/$id") else openCard = card
@@ -135,10 +134,12 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
         HomeFeedPolicy.topPlayed(tracks, limit = 10)
     }
     val albums = remember(tracks) {
-        val allAlbums = tracks.groupBy { it.album.ifBlank { "Uncategorized" } }
-            .map { (name, items) ->
+        val allAlbums = tracks.groupBy { it.album.trim().ifBlank { "Uncategorized" }.lowercase(Locale.ROOT) }
+            .values
+            .map { items ->
+                val name = items.firstOrNull { it.album.isNotBlank() }?.album?.trim() ?: "Uncategorized"
                 HomeCard(
-                    key = "album:$name",
+                    key = "album:${name.lowercase(Locale.ROOT)}",
                     title = name,
                     subtitle = "Album · ${items.size} song${if (items.size == 1) "" else "s"}",
                     artwork = items.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
@@ -150,10 +151,12 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
         HomeFeedPolicy.filterNamed(allAlbums) { it.title }
     }
     val artists = remember(tracks) {
-        val allArtists = tracks.groupBy { it.artist.ifBlank { "Unknown artist" } }
-            .map { (name, items) ->
+        val allArtists = tracks.groupBy { it.artist.trim().ifBlank { "Unknown artist" }.lowercase(Locale.ROOT) }
+            .values
+            .map { items ->
+                val name = items.firstOrNull { it.artist.isNotBlank() }?.artist?.trim() ?: "Unknown artist"
                 HomeCard(
-                    key = "artist:$name",
+                    key = "artist:${name.lowercase(Locale.ROOT)}",
                     title = name,
                     subtitle = "Artist · ${items.size} song${if (items.size == 1) "" else "s"}",
                     artwork = items.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
@@ -1692,8 +1695,8 @@ private fun OnlineArtistAlbumSheet(
         },
         onDownloadAll = { vm.downloadCollection(collection) },
         onPlayTrack = { track -> vm.play(track, tracks) },
-        onDownloadTrack = { track -> vm.downloadTrack(track) },
-        onPreloadTrack = { track -> vm.preloadTrack(track) },
+        onDownloadTrack = { track -> vm.downloadOnlineAlbumTrack(track) },
+        onPreloadTrack = { },
         onDismiss = onDismiss
     )
 }
@@ -1712,7 +1715,7 @@ internal fun CollectionPreviewSheet(
     onDownloadAll: () -> Unit,
     onPlayTrack: (Track) -> Unit,
     onDownloadTrack: (Track) -> Unit,
-    onPreloadTrack: (Track) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onPreloadTrack: (Track) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val accent = rememberArtworkAccentColor(artworkUrl, fallback = OpenfyColors.PrimaryAccent)
@@ -1822,7 +1825,6 @@ internal fun CollectionPreviewSheet(
                         contentPadding = PaddingValues(bottom = 12.dp)
                     ) {
                         itemsIndexed(tracks, key = { _, it -> it.id }) { idx, track ->
-                            LaunchedEffect(track.id) { onPreloadTrack(track) }
                             val isDownloaded = track.id in downloadedTrackIds
                             val isDownloading = track.id in downloadingTrackIds
                             Row(

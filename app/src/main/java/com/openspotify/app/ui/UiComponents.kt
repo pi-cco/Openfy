@@ -2,6 +2,7 @@
 
 package com.openspotify.app.ui
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -93,6 +94,7 @@ import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -159,7 +161,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Collections
-import kotlin.math.absoluteValue
+import java.util.Locale
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -216,9 +218,12 @@ fun rememberArtworkAccentColor(
                 } else null
             }.getOrNull()
         }
-        val chosen = extracted ?: fallback
-        artworkColorCache[key] = chosen
-        rawColor = chosen
+        if (extracted != null) {
+            artworkColorCache[key] = extracted
+            rawColor = extracted
+        } else {
+            rawColor = fallback
+        }
     }
 
     val animated by animateColorAsState(
@@ -535,6 +540,7 @@ fun OpenfyPlayFab(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     playing: Boolean = false,
+    loading: Boolean = false,
     size: Dp = 52.dp,
     containerColor: Color = OpenfyColors.BrightHighlight,
     contentColor: Color = Color(0xFF040905),
@@ -577,12 +583,20 @@ fun OpenfyPlayFab(
             ),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-            contentDescription = contentDescription,
-            tint = contentColor,
-            modifier = Modifier.size(size * 0.56f)
-        )
+        if (loading && !playing) {
+            CircularProgressIndicator(
+                color = contentColor,
+                strokeWidth = 2.6.dp,
+                modifier = Modifier.size(size * 0.42f)
+            )
+        } else {
+            Icon(
+                imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = contentDescription,
+                tint = contentColor,
+                modifier = Modifier.size(size * 0.56f)
+            )
+        }
     }
 }
 
@@ -1238,11 +1252,16 @@ fun TrackArtwork(
             else -> artworkForSize(trimmed, (size.value * 3f).roundToInt().coerceAtLeast(300))
         }
     }
-    val resolvedFallback = remember(fallbackUrl, url) {
-        val trimmed = fallbackUrl?.trim().orEmpty()
-        if (trimmed.isEmpty() || trimmed == url?.trim()) null
-        else if (trimmed.startsWith("/")) File(trimmed)
-        else artworkForSize(trimmed, 300)
+    val resolvedFallback = remember(fallbackUrl, url, resolvedModel) {
+        val explicit = fallbackUrl?.trim().orEmpty()
+        val rawUrl = url?.trim().orEmpty()
+        when {
+            explicit.isNotEmpty() && explicit != rawUrl ->
+                if (explicit.startsWith("/")) File(explicit) else explicit
+            rawUrl.isNotEmpty() && !rawUrl.startsWith("/") && resolvedModel is String && resolvedModel != rawUrl ->
+                rawUrl
+            else -> null
+        }
     }
     Box(
         modifier = modifier
@@ -1356,7 +1375,7 @@ fun ArtistAvatar(name: String, vm: AppViewModel, size: Dp, modifier: Modifier = 
     val context = LocalContext.current
     val artistArtworks by vm.artistArtworks.collectAsState()
     LaunchedEffect(name) { vm.preloadArtistArtwork(name) }
-    val imageUrl = artistArtworks[name.trim().lowercase()]
+    val imageUrl = artistArtworks[name.trim().lowercase(Locale.ROOT)]
     Box(
         modifier
             .size(size)
@@ -1395,12 +1414,23 @@ fun ArtistAvatar(name: String, vm: AppViewModel, size: Dp, modifier: Modifier = 
 }
 
 private fun openAudioOutputPicker(context: Context) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-        MediaRouter2.getInstance(context).showSystemOutputSwitcher()
-    ) {
-        return
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        val shown = runCatching {
+            MediaRouter2.getInstance(context).showSystemOutputSwitcher()
+        }.getOrDefault(false)
+        if (shown) return
     }
-    context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+    fun launch(action: String): Boolean = runCatching {
+        val intent = Intent(action)
+        if (context !is Activity) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
+    if (!launch(Settings.ACTION_BLUETOOTH_SETTINGS)) {
+        launch(Settings.ACTION_SOUND_SETTINGS)
+    }
 }
 
 fun formatTime(ms: Long): String {
@@ -1504,13 +1534,17 @@ fun SleepTimerStatus() {
 fun MiniPlayer(nav: NavController, vm: AppViewModel, modifier: Modifier = Modifier) {
     val current by PlayerController.currentTrack.collectAsState()
     val playing by PlayerController.isPlaying.collectAsState()
+    val buffering by PlayerController.isBuffering.collectAsState()
+    val resolving by PlayerController.isResolving.collectAsState()
+    val playbackError by PlayerController.playbackError.collectAsState()
     val favoriteIds by vm.favoriteIds.collectAsState(initial = emptySet())
     val downloaded by vm.library.collectAsState(initial = emptyList())
 
     val track = current ?: return
+    val isBusy = buffering || resolving
     val isFavorite = track.id in favoriteIds
     val isDownloaded = remember(track.id, downloaded) {
-        downloaded.any { it.id == track.id && File(it.localPath).exists() }
+        downloaded.any { it.id == track.id && it.localPath.isNotBlank() }
     }
     val accent = rememberArtworkAccentColor(track.thumbnailUrl, fallback = OpenfyColors.PrimaryAccent)
     val topTint = accent.toMiniPlayerTopTint()
@@ -1635,11 +1669,15 @@ fun MiniPlayer(nav: NavController, vm: AppViewModel, modifier: Modifier = Modifi
                                     )
                                 }
                                 Text(
-                                    text = visibleTrack.displayArtist,
+                                    text = when {
+                                        !playbackError.isNullOrBlank() -> playbackError!!
+                                        isBusy && !playing -> "Loading…"
+                                        else -> visibleTrack.displayArtist
+                                    },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.74f)
+                                    color = if (!playbackError.isNullOrBlank()) OpenfyColors.ErrorRed else Color.White.copy(alpha = 0.74f)
                                 )
                             }
                         }
@@ -1684,12 +1722,20 @@ fun MiniPlayer(nav: NavController, vm: AppViewModel, modifier: Modifier = Modifi
                     onClick = { PlayerController.playPause() },
                     modifier = Modifier.size(42.dp)
                 ) {
-                    Icon(
-                        imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (playing) "Pause" else "Play",
-                        tint = Color.White,
-                        modifier = Modifier.size(30.dp)
-                    )
+                    if (isBusy && !playing) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.2.dp,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (playing) "Pause" else "Play",
+                            tint = Color.White,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
                 }
             }
             MiniPlayerProgressBar()
@@ -1765,7 +1811,7 @@ private fun genreStyleFor(name: String, paletteIndex: Int? = null): GenreStyle {
         listOf(Color(0xFF8C2D2D), Color(0xFF3F1212)), // 8 ruby
         listOf(Color(0xFF3D5A80), Color(0xFF1B2A3E))  // 9 slate blue
     )
-    val idx = (paletteIndex ?: key.hashCode()).absoluteValue % palettes.size
+    val idx = ((paletteIndex ?: key.hashCode()) and 0x7fffffff) % palettes.size
     return GenreStyle(colors = palettes[idx], icon = icon)
 }
 

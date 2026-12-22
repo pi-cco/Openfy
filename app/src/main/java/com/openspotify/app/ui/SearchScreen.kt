@@ -493,7 +493,9 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
                                                         item = item,
                                                         onOpen = {
                                                             if (item.kind == SearchItemKind.ARTIST) {
-                                                                nav.navigate("artist/${Uri.encode(item.title)}")
+                                                                if (item.title.isNotBlank()) {
+                                                                    nav.navigate("artist/${Uri.encode(item.title)}")
+                                                                }
                                                             } else {
                                                                 item.collection?.let(vm::showCollection)
                                                             }
@@ -659,8 +661,8 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
             },
             onDownloadAll = { vm.downloadCollection(collection) },
             onPlayTrack = { track -> vm.play(track, collectionTracks) },
-            onDownloadTrack = { track -> vm.downloadTrack(track) },
-            onPreloadTrack = { track -> vm.preloadTrack(track) },
+            onDownloadTrack = { track -> vm.downloadOnlineAlbumTrack(track) },
+            onPreloadTrack = { },
             onDismiss = vm::closeCollection
         )
     }
@@ -747,7 +749,6 @@ private fun SongRow(
     onOpenOptions: () -> Unit
 ) {
     val track = item.track ?: return
-    LaunchedEffect(track.id) { vm.preloadTrack(track) }
 
     Row(
         modifier = Modifier
