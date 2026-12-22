@@ -152,7 +152,7 @@ You can also trigger it manually from **Actions → Release → Run workflow**.
 ## Privacy & Licensing
 
 - See [PRIVACY.md](PRIVACY.md) for data handling and third-party endpoint details.
-- Openfy is licensed under the [MIT License](LICENSE); bundled fonts and third-party dependencies are attributed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- Openfy's own code is licensed under the **GNU General Public License v3.0 or later** (full text in [LICENSE](LICENSE)); bundled fonts and third-party dependencies are attributed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Notes
 

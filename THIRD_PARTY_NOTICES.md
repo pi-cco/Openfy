@@ -20,6 +20,6 @@ Openfy bundles or depends on the following third-party software. Each remains un
 - **JUnit 4** — Eclipse Public License 1.0
 - **org.json** — CDDL 1.0 / MPL 2.0 dual license
 
-## Note on copyleft dependencies
+## License compatibility
 
-NewPipeExtractor is GPLv3 and FFmpegKit is LGPL. If you redistribute a compiled APK, make sure you comply with their license terms (including providing corresponding source for GPLv3-covered code and allowing relinking for LGPL components). Because of the GPLv3 dependency, the MIT license in `LICENSE` covers Openfy's own code but does not override the license terms of bundled third-party libraries.
+Openfy's own code is licensed under **GPL-3.0-or-later** (`LICENSE`), matching its GPLv3-or-later dependencies. FFmpegKit's LGPLv2.1-or-later components are also compatible with GPLv3 redistribution. When distributing a compiled APK, provide the corresponding source for GPLv3-covered code as required by `LICENSE`, and keep the notices above with the distribution.
