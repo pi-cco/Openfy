@@ -69,7 +69,10 @@ fun DownloadStatusControl(vm: AppViewModel, modifier: Modifier = Modifier) {
     val queue by vm.downloadQueue.collectAsState()
     val active = remember(queue) {
         queue.filter {
-            it.state == DownloadState.QUEUED || it.state == DownloadState.DOWNLOADING || DownloadQueueManager.isRetryPending(it.id)
+            it.state == DownloadState.QUEUED ||
+                it.state == DownloadState.DOWNLOADING ||
+                it.retryPending ||
+                DownloadQueueManager.isRetryPending(it.id)
         }
     }
     val summary = remember(queue) { DownloadProgressSummary.from(queue) }
@@ -213,7 +216,7 @@ fun DownloadStatusControl(vm: AppViewModel, modifier: Modifier = Modifier) {
                             val pct = if (item.totalBytes > 0) {
                                 (item.bytesDownloaded.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f)
                             } else null
-                            val retryPending = DownloadQueueManager.isRetryPending(item.id)
+                            val retryPending = item.retryPending || DownloadQueueManager.isRetryPending(item.id)
                             val stateLabel = when {
                                 retryPending && item.state == DownloadState.QUEUED -> "Retry pending"
                                 item.state == DownloadState.QUEUED -> "Queued"

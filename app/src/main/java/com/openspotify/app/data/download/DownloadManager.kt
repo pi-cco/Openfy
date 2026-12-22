@@ -3,7 +3,6 @@ package com.openspotify.app.data.download
 import android.content.Context
 import android.content.SharedPreferences
 import android.media.MediaScannerConnection
-import android.os.Environment
 import com.openspotify.app.OpenSpotifyApp
 import com.openspotify.app.data.convert.FallbackConvertProvider
 import com.openspotify.app.data.convert.InvidiousAudioProvider
@@ -29,16 +28,24 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-class DownloadManager(private val context: Context) {
+class DownloadManager(context: Context) {
+    private val context: Context = context.applicationContext
     data class ResolvedAudio(
         val url: String,
         val extension: String,
         val headers: Map<String, String> = emptyMap(),
-        val bitrateKbps: Int? = null
+        val bitrateKbps: Int? = null,
+        val mimeType: String? = null,
+        val isHls: Boolean = false
     )
+
+    private class RefCountedMutex {
+        val mutex = Mutex()
+        var waiters = 0
+    }
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -48,16 +55,20 @@ class DownloadManager(private val context: Context) {
         .followSslRedirects(true)
         .build()
     private val fallback = FallbackConvertProvider(ProviderConfig.providers)
+    private val nonInvidiousFallback = FallbackConvertProvider(
+        ProviderConfig.providers.filterNot { it is InvidiousAudioProvider }
+    )
     private val metadata = MetadataEnricher()
     private val audioResolver = YouTubeAudioResolver()
     private val invidious = ProviderConfig.providers.filterIsInstance<InvidiousAudioProvider>().firstOrNull()
     private val dao = OpenSpotifyApp.instance.database.downloadedTrackDao()
+    private val playlistDao = OpenSpotifyApp.instance.database.playlistDao()
     private val prefs: SharedPreferences = context.applicationContext
         .getSharedPreferences("player_prefs", Context.MODE_PRIVATE)
     private val streamUrlCache = object : LinkedHashMap<String, Pair<Long, ResolvedAudio>>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, ResolvedAudio>>?): Boolean = size > 48
     }
-    private val streamResolveLocks = ConcurrentHashMap<String, Mutex>()
+    private val streamResolveLocks = HashMap<String, RefCountedMutex>()
 
     private fun currentQuality(): DownloadQuality = runCatching {
         DownloadQuality.valueOf(
@@ -118,14 +129,24 @@ class DownloadManager(private val context: Context) {
                 } else {
                     if (dst.exists()) dst.delete()
                     if (!tmp.renameTo(dst)) {
-                        tmp.copyTo(dst, overwrite = true)
-                        tmp.delete()
+                        try {
+                            tmp.copyTo(dst, overwrite = true)
+                        } catch (t: Throwable) {
+                            if (dst.exists()) dst.delete()
+                            throw t
+                        } finally {
+                            tmp.delete()
+                        }
                     }
                     dao.setLocalPath(entity.id, dst.absolutePath)
+                    playlistDao.updateLocalPath(entity.id, dst.absolutePath)
                     src.delete()
                     MediaScannerConnection.scanFile(context, arrayOf(dst.absolutePath), null, null)
                     moved++
                 }
+            } catch (e: CancellationException) {
+                tmp.delete()
+                throw e
             } catch (_: Exception) {
                 tmp.delete()
                 failed++
@@ -146,7 +167,7 @@ class DownloadManager(private val context: Context) {
         val dir = resolvedDir.directory
         if (!dir.exists()) dir.mkdirs()
         val enriched = metadata.enrich(track)
-        val stem = "${FileNames.safe(enriched.displayArtist)} - ${FileNames.safe(enriched.displayTitle)}"
+        val stem = FileNames.trackStem(enriched.displayArtist, enriched.displayTitle, enriched.id)
         val attemptStem = "${stem}_${System.nanoTime()}"
         val obtained = obtainAudio(enriched, dir, stem, attemptStem, onProgress)
         val file = try {
@@ -205,6 +226,8 @@ class DownloadManager(private val context: Context) {
                 lastPlayedAt = existing?.lastPlayedAt ?: 0
             )
             dao.upsert(entity)
+            playlistDao.updateLocalPath(entity.id, entity.localPath)
+            scanFinalAudioFile(dir, file)
             entity
         } catch (e: CancellationException) {
             file.delete()
@@ -212,48 +235,98 @@ class DownloadManager(private val context: Context) {
         }
     }
 
-    suspend fun resolveStream(track: Track): ResolvedAudio = withContext(Dispatchers.IO) {
-        val lock = streamResolveLocks.computeIfAbsent(track.id) { Mutex() }
-        lock.withLock { resolveStreamUnserialized(track) }
+    fun invalidateStreamCache(trackId: String) {
+        synchronized(streamUrlCache) {
+            streamUrlCache.remove(trackId)
+        }
     }
 
-    private suspend fun resolveStreamUnserialized(track: Track): ResolvedAudio = withContext(Dispatchers.IO) {
+    suspend fun resolveStream(
+        track: Track,
+        forceRefresh: Boolean = false,
+        preferFallback: Boolean = false
+    ): ResolvedAudio = withContext(Dispatchers.IO) {
+        withTrackResolveLock(track.id) {
+            resolveStreamUnserialized(track, forceRefresh = forceRefresh, preferFallback = preferFallback)
+        }
+    }
+
+    private suspend fun <T> withTrackResolveLock(trackId: String, block: suspend () -> T): T {
+        val entry = synchronized(streamResolveLocks) {
+            streamResolveLocks.getOrPut(trackId) { RefCountedMutex() }.also { it.waiters++ }
+        }
+        return try {
+            entry.mutex.withLock { block() }
+        } finally {
+            synchronized(streamResolveLocks) {
+                entry.waiters--
+                if (entry.waiters <= 0 && streamResolveLocks[trackId] === entry) {
+                    streamResolveLocks.remove(trackId)
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveStreamUnserialized(
+        track: Track,
+        forceRefresh: Boolean,
+        preferFallback: Boolean
+    ): ResolvedAudio = withContext(Dispatchers.IO) {
         val local = dao.find(track.id)?.localPath?.let { File(it) }?.takeIf { it.exists() }
         if (local != null) return@withContext ResolvedAudio(local.absolutePath, local.extension.ifBlank { "m4a" })
 
-        synchronized(streamUrlCache) {
-            val cached = streamUrlCache[track.id]
-            if (cached != null && System.currentTimeMillis() - cached.first < STREAM_URL_TTL_MS) {
-                return@withContext cached.second
+        if (!forceRefresh) {
+            synchronized(streamUrlCache) {
+                val cached = streamUrlCache[track.id]
+                if (cached != null && System.currentTimeMillis() - cached.first < STREAM_URL_TTL_MS) {
+                    return@withContext cached.second
+                }
             }
+        } else {
+            invalidateStreamCache(track.id)
         }
 
         val failures = mutableListOf<String>()
+        val sourceUrl = track.sourceUrl?.takeIf { it.isNotBlank() }
 
-        // Fast path: direct YouTube audio URL (progressive playback, no full download).
+        // Fast path (or HLS fallback first when preferFallback == true).
         try {
-            val source = track.sourceUrl ?: throw IllegalStateException("missing source URL")
+            val source = sourceUrl ?: throw IllegalStateException("missing source URL")
             val maxKbps = currentStreamingMaxKbps()
-            val stream = audioResolver.resolveStream(source, maxKbps)
+            val stream = audioResolver.resolveStream(
+                sourceUrl = source,
+                maxBitrateKbps = maxKbps,
+                allowHls = true,
+                skipDirectProgressive = preferFallback
+            )
+            val httpsUrl = requireHttpsStreamUrl(stream.url, if (preferFallback) "HLS" else "Direct")
+            val isHls = stream.isHls || httpsUrl.contains(".m3u8", ignoreCase = true)
             val resolved = ResolvedAudio(
-                stream.url,
-                extensionFromUrl(stream.url, "m4a"),
-                bitrateKbps = stream.bitrateKbps
+                url = httpsUrl,
+                extension = if (isHls) "m3u8" else extensionFromUrl(httpsUrl, stream.mimeType, "m4a"),
+                bitrateKbps = stream.bitrateKbps,
+                mimeType = stream.mimeType,
+                isHls = isHls
             )
             rememberResolved(track.id, resolved)
             return@withContext resolved
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            failures += "Direct: ${message(e)}"
+            failures += "${if (preferFallback) "HLS" else "Direct"}: ${message(e)}"
         }
 
         // Invidious proxied audio (reliable when direct URL is IP-bound/blocked).
         try {
-            val sourceUrl = track.sourceUrl?.takeIf { it.isNotBlank() }
             if (invidious == null || sourceUrl == null) throw IllegalStateException("unavailable")
             val audio = invidious.resolveAudio(sourceUrl)
-            val resolved = ResolvedAudio(audio.url, audio.extension.ifBlank { "m4a" })
+            val httpsUrl = requireHttpsStreamUrl(audio.url, "Invidious")
+            val isHls = httpsUrl.contains(".m3u8", ignoreCase = true)
+            val resolved = ResolvedAudio(
+                url = httpsUrl,
+                extension = if (isHls) "m3u8" else audio.extension.ifBlank { "m4a" },
+                isHls = isHls
+            )
             rememberResolved(track.id, resolved)
             return@withContext resolved
         } catch (e: CancellationException) {
@@ -262,10 +335,17 @@ class DownloadManager(private val context: Context) {
             failures += "Invidious: ${message(e)}"
         }
 
-        // Last resort: conversion providers (may be slower/less reliable).
+        // Last resort: non-Invidious conversion providers (avoids repeating Invidious).
         try {
-            val result = fallback.resolveMp3(track.sourceUrl ?: throw IllegalStateException("missing source URL")).first
-            val resolved = ResolvedAudio(result.url, result.extension.ifBlank { "mp3" })
+            val source = sourceUrl ?: throw IllegalStateException("missing source URL")
+            val result = nonInvidiousFallback.resolveMp3(source).first
+            val httpsUrl = requireHttpsStreamUrl(result.url, "Providers")
+            val isHls = httpsUrl.contains(".m3u8", ignoreCase = true)
+            val resolved = ResolvedAudio(
+                url = httpsUrl,
+                extension = if (isHls) "m3u8" else result.extension.ifBlank { "mp3" },
+                isHls = isHls
+            )
             rememberResolved(track.id, resolved)
             return@withContext resolved
         } catch (e: CancellationException) {
@@ -283,8 +363,11 @@ class DownloadManager(private val context: Context) {
             ?.let(::File)
             ?.takeIf { it.exists() }
         if (local != null) return@withContext
+        if (!isYouTubeSourceUrl(track.sourceUrl)) return@withContext
         val audio = resolveStream(track)
-        if (!audio.url.startsWith("http")) return@withContext
+        if (audio.isHls || audio.url.contains(".m3u8", ignoreCase = true) || !audio.url.startsWith("https://", ignoreCase = true)) {
+            return@withContext
+        }
         val bitrateKbps = audio.bitrateKbps ?: currentStreamingMaxKbps() ?: 96
         PlaybackCache.prefetch(
             context.applicationContext,
@@ -293,12 +376,34 @@ class DownloadManager(private val context: Context) {
         )
     }
 
+    private fun isYouTubeSourceUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val lower = url.lowercase(Locale.ROOT)
+        return lower.contains("youtube.com/") ||
+            lower.contains("youtu.be/") ||
+            lower.contains("music.youtube.com/")
+    }
+
+    private fun requireHttpsStreamUrl(url: String, providerLabel: String): String {
+        if (!url.startsWith("https://", ignoreCase = true)) {
+            throw IllegalStateException("$providerLabel returned non-HTTPS stream URL")
+        }
+        return url
+    }
+
     private fun rememberResolved(trackId: String, audio: ResolvedAudio) {
         synchronized(streamUrlCache) { streamUrlCache[trackId] = System.currentTimeMillis() to audio }
     }
 
-    private fun extensionFromUrl(url: String, fallback: String): String {
-        val lower = url.lowercase()
+    private fun extensionFromUrl(url: String, mimeType: String?, fallback: String): String {
+        val lowerMime = mimeType?.lowercase(Locale.ROOT).orEmpty()
+        when {
+            lowerMime.contains("webm") -> return "webm"
+            lowerMime.contains("mp4") || lowerMime.contains("aac") -> return "m4a"
+            lowerMime.contains("mpeg") -> return "mp3"
+            lowerMime.contains("ogg") -> return "ogg"
+        }
+        val lower = url.lowercase(Locale.ROOT)
         return when {
             lower.contains("mime=audio%2fwebm") || lower.contains(".webm") -> "webm"
             lower.contains("mime=audio%2fmp4") || lower.contains(".m4a") -> "m4a"
@@ -310,6 +415,7 @@ class DownloadManager(private val context: Context) {
 
     suspend fun remove(entity: DownloadedTrackEntity) = withContext(Dispatchers.IO) {
         dao.delete(entity)
+        playlistDao.updateLocalPath(entity.id, null)
         File(entity.localPath).delete()
     }
 
@@ -341,7 +447,7 @@ class DownloadManager(private val context: Context) {
 
         try {
             val source = track.sourceUrl ?: throw IllegalStateException("missing source URL")
-            val audio = Mp3Result(audioResolver.resolve(source), "m4a")
+            val audio = Mp3Result(audioResolver.resolve(source, allowHls = false), "m4a")
             return saveRemote(audio, dir, stem, attemptStem, onProgress)
         } catch (e: CancellationException) {
             throw e
@@ -356,7 +462,7 @@ class DownloadManager(private val context: Context) {
             val mp3 = File(dir, "$stem.mp3")
             try {
                 val mp4 = invidious.resolveProgressiveMp4(sourceUrl)
-                downloadToFile(mp4.url, raw, onProgress)
+                downloadToFile(requireHttpsStreamUrl(mp4.url, "Invidious"), raw, onProgress)
                 OnDeviceConverter.mp4ToMp3(raw, tempMp3, currentQuality().bitrateKbps ?: 192)
                 currentCoroutineContext().ensureActive()
                 if (mp3.exists()) mp3.delete()
@@ -400,11 +506,12 @@ class DownloadManager(private val context: Context) {
         attemptStem: String,
         onProgress: ((Long, Long, Long) -> Unit)? = null
     ): File {
+        val httpsUrl = requireHttpsStreamUrl(audio.url, "Download")
         val extension = audio.extension.ifBlank { "mp3" }
         val file = File(dir, "$stem.$extension")
         val part = File(dir, ".$attemptStem.$extension.part")
         try {
-            downloadToFile(audio.url, part, onProgress)
+            downloadToFile(httpsUrl, part, onProgress)
             currentCoroutineContext().ensureActive()
             if (file.exists()) file.delete()
             if (!part.renameTo(file)) {
@@ -420,17 +527,19 @@ class DownloadManager(private val context: Context) {
         } finally {
             if (part.exists()) part.delete()
         }
-        if (dir != context.cacheDir) {
-            val mime = when (extension) {
-                "mp3" -> "audio/mpeg"
-                "m4a" -> "audio/mp4"
-                "webm" -> "audio/webm"
-                "ogg" -> "audio/ogg"
-                else -> "audio/*"
-            }
-            MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf(mime), null)
-        }
         return file
+    }
+
+    private fun scanFinalAudioFile(dir: File, file: File) {
+        if (dir == context.cacheDir) return
+        val mime = when (file.extension.lowercase(Locale.ROOT)) {
+            "mp3" -> "audio/mpeg"
+            "m4a" -> "audio/mp4"
+            "webm" -> "audio/webm"
+            "ogg" -> "audio/ogg"
+            else -> "audio/*"
+        }
+        MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf(mime), null)
     }
 
     private suspend fun downloadToFile(url: String, target: File, onProgress: ((Long, Long, Long) -> Unit)? = null) {

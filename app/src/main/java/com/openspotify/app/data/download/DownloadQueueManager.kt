@@ -1,19 +1,28 @@
 package com.openspotify.app.data.download
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.openspotify.app.data.model.DownloadNetworkMode
 import com.openspotify.app.data.model.DownloadQueueItem
 import com.openspotify.app.data.model.DownloadState
 import com.openspotify.app.data.model.Track
+import com.openspotify.app.ui.MainActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -22,12 +31,14 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 
 object DownloadQueueManager {
@@ -36,6 +47,10 @@ object DownloadQueueManager {
     const val ACTION_CANCEL_ALL = "com.openspotify.app.action.CANCEL_ALL_DOWNLOADS"
     const val ACTION_CANCEL_ONE = "com.openspotify.app.action.CANCEL_ONE_DOWNLOAD"
     const val EXTRA_ID = "id"
+    private const val TAG = "DownloadQueueManager"
+    private const val PREFS_NAME = "player_prefs"
+    private const val KEY_PENDING_DOWNLOADS = "pending_downloads_json"
+    private const val KEY_DOWNLOAD_NETWORK_MODE = "download_network_mode"
     private const val AUTO_RETRY_DELAY_MS = 8_000L
     private const val MAX_AUTO_RETRIES = 3
 
@@ -49,18 +64,36 @@ object DownloadQueueManager {
     private val attempts = ConcurrentHashMap<String, Int>()
     private val cancelled = ConcurrentHashMap.newKeySet<String>()
     private val running = AtomicBoolean(false)
+    private val serviceTimedOut = AtomicBoolean(false)
+    private val itemIdCounter = AtomicLong(0L)
+    private val downloadManagerLock = Any()
+    @SuppressLint("StaticFieldLeak")
+    @Volatile private var sharedDownloadManager: DownloadManager? = null
     @Volatile private var appContext: Context? = null
+
+    /** Optional deferred resolver for Deezer/Spotify/imported tracks before downloading. */
+    @Volatile
+    var trackResolver: (suspend (Track) -> Track?)? = null
 
     fun init(context: Context) {
         appContext = context.applicationContext
         ensureChannel()
     }
 
+    private fun downloadManager(context: Context): DownloadManager =
+        sharedDownloadManager ?: synchronized(downloadManagerLock) {
+            sharedDownloadManager ?: DownloadManager(context.applicationContext).also {
+                sharedDownloadManager = it
+            }
+        }
+
     fun enqueue(context: Context, tracks: List<Track>) {
         init(context)
+        serviceTimedOut.set(false)
+        val batchTs = System.currentTimeMillis()
         val items = tracks.map { track ->
             DownloadQueueItem(
-                id = track.id + "_" + System.nanoTime(),
+                id = "${track.id}_${batchTs}_${itemIdCounter.incrementAndGet()}",
                 trackId = track.id,
                 title = track.displayTitle,
                 artist = track.displayArtist,
@@ -73,23 +106,30 @@ object DownloadQueueManager {
             )
         }
         items.forEach { attempts[it.id] = 1 }
-        _queue.value = _queue.value + items
+        _queue.update { it + items }
         persistPending()
         ensureRunning()
     }
 
-    fun isRetryPending(id: String): Boolean = retryJobs.containsKey(id)
+    fun isRetryPending(id: String): Boolean =
+        retryJobs.containsKey(id) || _queue.value.any { it.id == id && it.retryPending }
 
     private fun isActiveItem(item: DownloadQueueItem): Boolean =
-        item.state == DownloadState.QUEUED || item.state == DownloadState.DOWNLOADING ||
-            (item.state == DownloadState.FAILED && retryJobs.containsKey(item.id))
+        item.state == DownloadState.QUEUED ||
+            item.state == DownloadState.DOWNLOADING ||
+            (item.state == DownloadState.FAILED && (item.retryPending || retryJobs.containsKey(item.id)))
 
     fun cancel(id: String) {
         cancelled += id
         jobs[id]?.cancel()
-        retryJobs[id]?.cancel()
-        retryJobs.remove(id)
-        update(id, state = DownloadState.CANCELLED, message = "Cancelled", bytesPerSecond = 0L)
+        retryJobs.remove(id)?.cancel()
+        update(
+            id,
+            state = DownloadState.CANCELLED,
+            message = "Cancelled",
+            bytesPerSecond = 0L,
+            retryPending = false
+        )
         persistPending()
         refreshNotification()
     }
@@ -101,9 +141,9 @@ object DownloadQueueManager {
     /** Manual retry: clears the cancelled flag and gives the item a fresh attempt budget. */
     fun retry(id: String) {
         if (_queue.value.none { it.id == id }) return
+        serviceTimedOut.set(false)
         cancelled -= id
-        retryJobs[id]?.cancel()
-        retryJobs.remove(id)
+        retryJobs.remove(id)?.cancel()
         attempts[id] = 1
         update(
             id,
@@ -111,7 +151,8 @@ object DownloadQueueManager {
             message = "Retrying…",
             bytesDownloaded = 0L,
             totalBytes = -1L,
-            bytesPerSecond = 0L
+            bytesPerSecond = 0L,
+            retryPending = false
         )
         persistPending()
         refreshNotification()
@@ -120,50 +161,93 @@ object DownloadQueueManager {
 
     /** Removes a finished/failed/cancelled row from the overlay. */
     fun dismiss(id: String) {
-        retryJobs[id]?.cancel()
-        retryJobs.remove(id)
+        retryJobs.remove(id)?.cancel()
         jobs.remove(id)
         cancelled -= id
         attempts.remove(id)
-        _queue.value = _queue.value.filterNot { it.id == id }
+        _queue.update { list -> list.filterNot { it.id == id } }
         persistPending()
         refreshNotification()
     }
 
     fun clearFinished() {
-        _queue.value.filterNot { isActiveItem(it) }.forEach {
-            retryJobs[it.id]?.cancel()
-            retryJobs.remove(it.id)
-            attempts.remove(it.id)
+        val toDrop = _queue.value.filterNot { isActiveItem(it) }.map { it.id }
+        toDrop.forEach { id ->
+            retryJobs.remove(id)?.cancel()
+            attempts.remove(id)
         }
-        _queue.value = _queue.value.filter { isActiveItem(it) }
+        _queue.update { list -> list.filter { isActiveItem(it) } }
         persistPending()
         refreshNotification()
     }
 
     fun hasActive(): Boolean = _queue.value.any { isActiveItem(it) }
 
+    internal fun isServiceTimedOut(): Boolean = serviceTimedOut.get()
+
+    internal fun persistPendingNow() {
+        persistPending()
+    }
+
+    internal fun onServiceTimeout() {
+        serviceTimedOut.set(true)
+        jobs.values.forEach { it.cancel() }
+        retryJobs.keys.toList().forEach { id -> retryJobs.remove(id)?.cancel() }
+        _queue.update { list ->
+            list.map { item ->
+                if (item.state == DownloadState.DOWNLOADING || (item.state == DownloadState.FAILED && item.retryPending)) {
+                    item.copy(
+                        state = DownloadState.QUEUED,
+                        message = "Paused",
+                        bytesPerSecond = 0L,
+                        retryPending = false
+                    )
+                } else {
+                    item
+                }
+            }
+        }
+        persistPending()
+    }
+
     fun resumePendingIfAny(context: Context) {
         init(context)
+        serviceTimedOut.set(false)
         if (hasActive()) {
             ensureRunning()
             return
         }
-        val prefs = context.getSharedPreferences("player_prefs", Context.MODE_PRIVATE)
-        val raw = prefs.getString("pending_downloads_json", null) ?: return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_PENDING_DOWNLOADS, null) ?: return
         val restored = DownloadQueueCodec.decode(raw)
         if (restored.isNotEmpty()) {
             restored.forEach { attempts.putIfAbsent(it.id, 1) }
-            _queue.value = restored + _queue.value.filter { it.state != DownloadState.QUEUED }
+            val restoredIds = restored.mapTo(HashSet()) { it.id }
+            _queue.update { current ->
+                restored + current.filter { it.state != DownloadState.QUEUED && it.id !in restoredIds }
+            }
             ensureRunning()
         }
     }
 
     internal fun ensureRunning(context: Context? = appContext) {
-        if (running.get()) return
+        if (running.get() || serviceTimedOut.get()) return
         val ctx = context?.applicationContext ?: appContext ?: return
         val intent = Intent(ctx, DownloadService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(intent) else ctx.startService(intent)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(intent)
+            } else {
+                ctx.startService(intent)
+            }
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Unable to start DownloadService (security)", e)
+            persistPending()
+        } catch (e: IllegalStateException) {
+            // Covers ForegroundServiceStartNotAllowedException on API 31+ when backgrounded.
+            Log.w(TAG, "Unable to start DownloadService from background", e)
+            persistPending()
+        }
     }
 
     internal suspend fun runLoop(context: Context) {
@@ -183,7 +267,13 @@ object DownloadQueueManager {
                                     val lock = trackLocks.computeIfAbsent(next.trackId) { Mutex() }
                                     lock.withLock {
                                         if (cancelled.contains(next.id)) {
-                                            update(next.id, state = DownloadState.CANCELLED, message = "Cancelled", bytesPerSecond = 0L)
+                                            update(
+                                                next.id,
+                                                state = DownloadState.CANCELLED,
+                                                message = "Cancelled",
+                                                bytesPerSecond = 0L,
+                                                retryPending = false
+                                            )
                                             return@withLock
                                         }
                                         downloadOneDirect(context, next)
@@ -209,39 +299,88 @@ object DownloadQueueManager {
             }
         } finally {
             running.set(false)
-            if (jobs.isEmpty() && retryJobs.isEmpty()) {
-                trackLocks.clear()
-            }
             persistPending()
             refreshNotification()
             val ctx = appContext
             if (ctx != null) {
-                if (hasActive()) {
+                if (hasActive() && !serviceTimedOut.get()) {
                     ensureRunning(ctx)
-                } else {
-                    NotificationManagerCompat.from(ctx).cancel(NOTIF_ID)
+                } else if (!hasActive()) {
+                    (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(NOTIF_ID)
                 }
             }
         }
     }
 
-    @Synchronized
     private fun claimNextQueued(): DownloadQueueItem? {
-        val item = _queue.value.firstOrNull { it.state == DownloadState.QUEUED } ?: return null
-        if (cancelled.contains(item.id)) {
-            updateLocked(item.id, state = DownloadState.CANCELLED, message = "Cancelled")
-            return claimNextQueued()
+        while (true) {
+            var claimed: DownloadQueueItem? = null
+            var skippedCancelledId: String? = null
+            _queue.update { list ->
+                claimed = null
+                skippedCancelledId = null
+                val index = list.indexOfFirst { it.state == DownloadState.QUEUED }
+                if (index < 0) return@update list
+                val candidate = list[index]
+                if (cancelled.contains(candidate.id)) {
+                    skippedCancelledId = candidate.id
+                    list.toMutableList().apply {
+                        this[index] = candidate.copy(
+                            state = DownloadState.CANCELLED,
+                            message = "Cancelled",
+                            bytesPerSecond = 0L,
+                            retryPending = false
+                        )
+                    }
+                } else {
+                    claimed = candidate
+                    list.toMutableList().apply {
+                        this[index] = candidate.copy(
+                            state = DownloadState.DOWNLOADING,
+                            message = "",
+                            retryPending = false
+                        )
+                    }
+                }
+            }
+            if (skippedCancelledId != null) continue
+            val item = claimed ?: return null
+            retryJobs.remove(item.id)?.cancel()
+            return item
         }
-        retryJobs[item.id]?.cancel()
-        retryJobs.remove(item.id)
-        updateLocked(item.id, state = DownloadState.DOWNLOADING, message = "")
-        return item
+    }
+
+    private fun canDownloadOnCurrentNetwork(context: Context): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val mode = runCatching {
+            DownloadNetworkMode.valueOf(
+                prefs.getString(KEY_DOWNLOAD_NETWORK_MODE, DownloadNetworkMode.WIFI_OR_MOBILE.name)
+                    ?: DownloadNetworkMode.WIFI_OR_MOBILE.name
+            )
+        }.getOrDefault(DownloadNetworkMode.WIFI_OR_MOBILE)
+        if (mode == DownloadNetworkMode.WIFI_OR_MOBILE) return true
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
     private suspend fun downloadOneDirect(context: Context, next: DownloadQueueItem) {
         refreshNotification()
-        val dm = DownloadManager(context.applicationContext)
-        val track = Track(
+        if (!canDownloadOnCurrentNetwork(context)) {
+            update(
+                next.id,
+                state = DownloadState.FAILED,
+                message = "Paused · Wi-Fi only downloads enabled",
+                bytesPerSecond = 0L,
+                retryPending = false
+            )
+            persistPending()
+            refreshNotification()
+            return
+        }
+        val dm = downloadManager(context)
+        val initialTrack = Track(
             id = next.trackId,
             title = next.title,
             artist = next.artist,
@@ -252,19 +391,54 @@ object DownloadQueueManager {
             genre = next.genre
         )
         try {
-            dm.download(track) { bytes, total, speed ->
+            val resolver = trackResolver
+            val resolvedTrack = if (resolver != null) {
+                resolver.invoke(initialTrack)
+                    ?: throw IllegalStateException("Could not resolve playable audio source")
+            } else {
+                initialTrack
+            }
+            dm.download(resolvedTrack) { bytes, total, speed ->
                 update(next.id, bytesDownloaded = bytes, totalBytes = total, bytesPerSecond = speed)
                 refreshNotification()
             }
             if (!cancelled.contains(next.id)) {
-                update(next.id, state = DownloadState.DONE, message = "Completed", bytesPerSecond = 0L)
+                update(
+                    next.id,
+                    state = DownloadState.DONE,
+                    message = "Completed",
+                    bytesPerSecond = 0L,
+                    retryPending = false
+                )
             }
         } catch (e: CancellationException) {
-            update(next.id, state = DownloadState.CANCELLED, message = "Cancelled", bytesPerSecond = 0L)
+            if (cancelled.contains(next.id)) {
+                update(
+                    next.id,
+                    state = DownloadState.CANCELLED,
+                    message = "Cancelled",
+                    bytesPerSecond = 0L,
+                    retryPending = false
+                )
+            } else {
+                update(
+                    next.id,
+                    state = DownloadState.QUEUED,
+                    message = "Paused",
+                    bytesPerSecond = 0L,
+                    retryPending = false
+                )
+            }
             throw e
         } catch (e: Exception) {
             if (cancelled.contains(next.id)) {
-                update(next.id, state = DownloadState.CANCELLED, message = "Cancelled", bytesPerSecond = 0L)
+                update(
+                    next.id,
+                    state = DownloadState.CANCELLED,
+                    message = "Cancelled",
+                    bytesPerSecond = 0L,
+                    retryPending = false
+                )
             } else {
                 val made = attempts[next.id] ?: 1
                 val reason = e.message?.take(80)?.ifBlank { "Download failed" } ?: "Download failed"
@@ -276,7 +450,8 @@ object DownloadQueueManager {
                         message = "Retrying in ${AUTO_RETRY_DELAY_MS / 1000}s (${made}/${MAX_AUTO_RETRIES}) · $reason",
                         bytesDownloaded = 0L,
                         totalBytes = -1L,
-                        bytesPerSecond = 0L
+                        bytesPerSecond = 0L,
+                        retryPending = true
                     )
                     scheduleAutoRetry(next.id)
                 } else {
@@ -284,7 +459,8 @@ object DownloadQueueManager {
                         next.id,
                         state = DownloadState.FAILED,
                         message = "Failed after $made attempts · $reason",
-                        bytesPerSecond = 0L
+                        bytesPerSecond = 0L,
+                        retryPending = false
                     )
                 }
             }
@@ -295,21 +471,22 @@ object DownloadQueueManager {
     }
 
     private fun scheduleAutoRetry(id: String) {
-        retryJobs[id]?.cancel()
-        lateinit var retryJob: Job
-        retryJob = scope.launch {
+        retryJobs.remove(id)?.cancel()
+        val retryJob = scope.launch(start = CoroutineStart.LAZY) {
+            val self = currentCoroutineContext()[Job]
             try {
                 delay(AUTO_RETRY_DELAY_MS)
                 val item = _queue.value.firstOrNull { it.id == id } ?: return@launch
                 if (cancelled.contains(id) || item.state != DownloadState.FAILED) {
                     return@launch
                 }
-                val nextAttempt = (attempts[id] ?: 1)
+                val nextAttempt = attempts[id] ?: 1
                 if (nextAttempt > MAX_AUTO_RETRIES) {
                     update(
                         id,
                         message = "Failed after $MAX_AUTO_RETRIES attempts · ${item.message.substringAfterLast("· ").ifBlank { "Download failed" }}",
-                        bytesPerSecond = 0L
+                        bytesPerSecond = 0L,
+                        retryPending = false
                     )
                     persistPending()
                     refreshNotification()
@@ -321,40 +498,20 @@ object DownloadQueueManager {
                     message = "Retrying…",
                     bytesDownloaded = 0L,
                     totalBytes = -1L,
-                    bytesPerSecond = 0L
+                    bytesPerSecond = 0L,
+                    retryPending = false
                 )
                 persistPending()
                 refreshNotification()
                 ensureRunning()
             } finally {
-                retryJobs.remove(id, retryJob)
+                if (self != null) {
+                    retryJobs.remove(id, self)
+                }
             }
         }
         retryJobs[id] = retryJob
-    }
-
-    @Synchronized
-    private fun updateLocked(
-        id: String,
-        state: DownloadState? = null,
-        message: String? = null,
-        bytesDownloaded: Long? = null,
-        totalBytes: Long? = null,
-        bytesPerSecond: Long? = null
-    ) {
-        _queue.value = _queue.value.map {
-            if (it.id != id) {
-                it
-            } else {
-                it.copy(
-                    state = state ?: it.state,
-                    message = message ?: it.message,
-                    bytesDownloaded = bytesDownloaded ?: it.bytesDownloaded,
-                    totalBytes = totalBytes ?: it.totalBytes,
-                    bytesPerSecond = bytesPerSecond ?: it.bytesPerSecond
-                )
-            }
-        }
+        retryJob.start()
     }
 
     private fun update(
@@ -363,17 +520,33 @@ object DownloadQueueManager {
         message: String? = null,
         bytesDownloaded: Long? = null,
         totalBytes: Long? = null,
-        bytesPerSecond: Long? = null
+        bytesPerSecond: Long? = null,
+        retryPending: Boolean? = null
     ) {
-        updateLocked(id, state, message, bytesDownloaded, totalBytes, bytesPerSecond)
+        _queue.update { list ->
+            list.map {
+                if (it.id != id) {
+                    it
+                } else {
+                    it.copy(
+                        state = state ?: it.state,
+                        message = message ?: it.message,
+                        bytesDownloaded = bytesDownloaded ?: it.bytesDownloaded,
+                        totalBytes = totalBytes ?: it.totalBytes,
+                        bytesPerSecond = bytesPerSecond ?: it.bytesPerSecond,
+                        retryPending = retryPending ?: it.retryPending
+                    )
+                }
+            }
+        }
     }
 
     private fun persistPending() {
         val ctx = appContext ?: return
         val pending = _queue.value.filter { isActiveItem(it) }
-        ctx.getSharedPreferences("player_prefs", Context.MODE_PRIVATE)
+        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString("pending_downloads_json", DownloadQueueCodec.encode(pending))
+            .putString(KEY_PENDING_DOWNLOADS, DownloadQueueCodec.encode(pending))
             .apply()
     }
 
@@ -391,9 +564,10 @@ object DownloadQueueManager {
 
     fun buildNotification(context: Context): Notification {
         init(context)
-        val active = _queue.value.filter { isActiveItem(it) }
-        val done = _queue.value.count { it.state == DownloadState.DONE }
-        val total = _queue.value.size.coerceAtLeast(active.size)
+        val snapshot = _queue.value
+        val active = snapshot.filter { isActiveItem(it) }
+        val done = snapshot.count { it.state == DownloadState.DONE }
+        val total = snapshot.size.coerceAtLeast(active.size)
         val current = active.firstOrNull()
         val title = when {
             current == null -> "Downloads complete"
@@ -410,14 +584,16 @@ object DownloadQueueManager {
         val openIntent = PendingIntent.getActivity(
             context,
             0,
-            context.packageManager.getLaunchIntentForPackage(context.packageName),
-            PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val cancelIntent = PendingIntent.getService(
+        val cancelIntent = PendingIntent.getBroadcast(
             context,
             1,
-            Intent(context, DownloadService::class.java).setAction(ACTION_CANCEL_ALL),
-            PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
+            Intent(context, DownloadCancelReceiver::class.java).setAction(ACTION_CANCEL_ALL),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
@@ -431,6 +607,14 @@ object DownloadQueueManager {
         return builder.build()
     }
 
+    private fun canPostNotifications(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
     fun refreshNotification() {
         val ctx = appContext ?: return
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -439,6 +623,11 @@ object DownloadQueueManager {
             nm.cancel(NOTIF_ID)
             return
         }
-        nm.notify(NOTIF_ID, buildNotification(ctx))
+        if (!canPostNotifications(ctx)) return
+        try {
+            nm.notify(NOTIF_ID, buildNotification(ctx))
+        } catch (_: SecurityException) {
+            // Notification permission unavailable.
+        }
     }
 }

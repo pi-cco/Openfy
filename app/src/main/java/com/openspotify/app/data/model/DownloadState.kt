@@ -16,5 +16,6 @@ data class DownloadQueueItem(
     val durationSeconds: Long = 0L,
     val thumbnailUrl: String? = null,
     val album: String? = null,
-    val genre: String? = null
+    val genre: String? = null,
+    val retryPending: Boolean = false
 )
