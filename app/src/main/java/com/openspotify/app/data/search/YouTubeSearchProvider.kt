@@ -39,50 +39,63 @@ class YouTubeSearchProvider : SearchProvider {
     }
 
     override suspend fun searchItems(query: String, limit: Int): List<SearchItem> {
-        val streamItems = try {
-            searchStreamItems(query, limit)
+        val streamOutcome: SearchResultPolicy.Outcome<SearchItem> = try {
+            SearchResultPolicy.Outcome(
+                items = searchStreamItems(query, limit).map { streamItem ->
+                    val track = streamItem.toTrack()
+                    SearchItem(
+                        id = track.id,
+                        kind = SearchItemKind.SONG,
+                        title = track.displayTitle,
+                        subtitle = track.displayArtist,
+                        thumbnailUrl = track.thumbnailUrl,
+                        durationSeconds = track.durationSeconds,
+                        track = track,
+                        publishedTime = streamItem.textualUploadDate?.takeIf { it.isNotBlank() }
+                    )
+                }
+            )
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            emptyList()
+        } catch (e: Exception) {
+            android.util.Log.w("YouTubeSearch", "Stream search failed: ${e.message}")
+            SearchResultPolicy.Outcome<SearchItem>(error = e)
         }
-        val collections = try {
-            collections(query, limit)
+        val collectionOutcome: SearchResultPolicy.Outcome<SearchItem> = try {
+            SearchResultPolicy.Outcome(
+                items = collections(query, limit).map { collection ->
+                    SearchItem(
+                        id = collection.id,
+                        kind = when (collection.kind) {
+                            CollectionKind.ALBUM -> SearchItemKind.ALBUM
+                            CollectionKind.ARTIST -> SearchItemKind.ARTIST
+                            CollectionKind.PLAYLIST -> SearchItemKind.PLAYLIST
+                        },
+                        title = collection.title,
+                        subtitle = collection.subtitle,
+                        thumbnailUrl = collection.thumbnailUrl,
+                        collection = collection
+                    )
+                }
+            )
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            emptyList()
+        } catch (e: Exception) {
+            android.util.Log.w("YouTubeSearch", "Collection search failed: ${e.message}")
+            SearchResultPolicy.Outcome<SearchItem>(error = e)
         }
-        return streamItems.map { streamItem ->
-            val track = streamItem.toTrack()
-            SearchItem(
-                id = track.id,
-                kind = SearchItemKind.SONG,
-                title = track.displayTitle,
-                subtitle = track.displayArtist,
-                thumbnailUrl = track.thumbnailUrl,
-                durationSeconds = track.durationSeconds,
-                track = track,
-                publishedTime = streamItem.textualUploadDate?.takeIf { it.isNotBlank() }
-            )
-        } + collections.map { collection ->
-            SearchItem(
-                id = collection.id,
-                kind = when (collection.kind) {
-                    CollectionKind.ALBUM -> SearchItemKind.ALBUM
-                    CollectionKind.ARTIST -> SearchItemKind.ARTIST
-                    CollectionKind.PLAYLIST -> SearchItemKind.PLAYLIST
-                },
-                title = collection.title,
-                subtitle = collection.subtitle,
-                thumbnailUrl = collection.thumbnailUrl,
-                collection = collection
-            )
-        }
+        return SearchResultPolicy.unwrap(
+            SearchResultPolicy.merge(listOf(streamOutcome, collectionOutcome), "Search failed")
+        )
     }
 
-    override suspend fun search(query: String, limit: Int): List<Track> =
+    override suspend fun search(query: String, limit: Int): List<Track> = try {
         searchStreamItems(query, limit).map { it.toTrack() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        throw SearchResultPolicy.meaningfulFailure(listOf(e), "Search failed")
+    }
 
     private suspend fun searchStreamItems(query: String, limit: Int): List<StreamInfoItem> = withContext(Dispatchers.IO) {
         val service = ServiceList.YouTube

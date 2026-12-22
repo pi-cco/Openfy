@@ -2,6 +2,7 @@ package com.openspotify.app.data.artist
 
 import com.openspotify.app.data.db.DownloadedTrackEntity
 import com.openspotify.app.data.model.Track
+import java.text.Normalizer
 import java.util.Locale
 
 sealed interface AlbumSheetTrack {
@@ -34,24 +35,24 @@ internal object AlbumTrackMergePolicy {
 
     /**
      * Merges downloaded tracks with online catalog tracks for an album.
-     * Downloaded tracks keep priority when matched by ID or normalized title,
-     * and any downloaded track absent from the online catalog is appended so
-     * nothing in the user's library is ever hidden.
+     * Downloaded tracks keep priority when matched by ID or normalized title
+     * (preferring the same normalized artist), duplicates in the downloaded
+     * library are collapsed, and the online catalog order is preserved. Any
+     * downloaded track absent from the online catalog is appended so nothing in
+     * the user's library is ever hidden.
      */
     fun merge(
         downloaded: List<DownloadedTrackEntity>,
         online: List<Track>
     ): List<AlbumSheetTrack> {
-        if (online.isEmpty()) return downloaded.map { AlbumSheetTrack.Downloaded(it) }
+        val uniqueDownloaded = dedupeDownloaded(downloaded)
+        if (online.isEmpty()) return uniqueDownloaded.map { AlbumSheetTrack.Downloaded(it) }
 
-        val remainingDownloaded = downloaded.toMutableList()
+        val remainingDownloaded = uniqueDownloaded.toMutableList()
         val result = mutableListOf<AlbumSheetTrack>()
 
         online.forEach { catalogTrack ->
-            val matchIndex = remainingDownloaded.indexOfFirst { dl ->
-                dl.id == catalogTrack.id ||
-                    ArtistAlbumCatalogPolicy.sameAlbumTitle(dl.title, catalogTrack.title)
-            }
+            val matchIndex = findMatchIndex(remainingDownloaded, catalogTrack)
             if (matchIndex >= 0) {
                 result += AlbumSheetTrack.Downloaded(remainingDownloaded.removeAt(matchIndex))
             } else {
@@ -68,9 +69,58 @@ internal object AlbumTrackMergePolicy {
     /**
      * Only downloaded tracks belong in the automatic album playback queue;
      * online-only tracks are streamed only when pressed directly by the user.
+     * Duplicate library entries for the same song are collapsed, keeping the
+     * first occurrence so queue order stays stable.
      */
-    fun queueableTracks(downloaded: List<DownloadedTrackEntity>): List<DownloadedTrackEntity> = downloaded
+    fun queueableTracks(downloaded: List<DownloadedTrackEntity>): List<DownloadedTrackEntity> =
+        dedupeDownloaded(downloaded)
 
-    private fun normalize(value: String): String =
-        value.trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
+    private fun findMatchIndex(
+        downloaded: List<DownloadedTrackEntity>,
+        catalogTrack: Track
+    ): Int {
+        val exactIdIndex = downloaded.indexOfFirst { it.id == catalogTrack.id }
+        if (exactIdIndex >= 0) return exactIdIndex
+
+        val catalogTitle = normalize(catalogTrack.title)
+        if (catalogTitle.isEmpty()) return -1
+        val catalogArtist = normalize(catalogTrack.artist)
+        var firstTitleMatch = -1
+        var sameArtistMatch = -1
+        downloaded.forEachIndexed { index, dl ->
+            if (normalize(dl.title) != catalogTitle) return@forEachIndexed
+            if (firstTitleMatch < 0) firstTitleMatch = index
+            if (sameArtistMatch < 0 && normalize(dl.artist) == catalogArtist) {
+                sameArtistMatch = index
+            }
+        }
+        return if (sameArtistMatch >= 0) sameArtistMatch else firstTitleMatch
+    }
+
+    private fun dedupeDownloaded(
+        downloaded: List<DownloadedTrackEntity>
+    ): List<DownloadedTrackEntity> {
+        val seenIds = mutableSetOf<String>()
+        val seenSongs = mutableSetOf<String>()
+        val result = mutableListOf<DownloadedTrackEntity>()
+        downloaded.forEach { track ->
+            val songKey = "${normalize(track.title)}|${normalize(track.artist)}"
+            if (track.id in seenIds || songKey in seenSongs) return@forEach
+            seenIds += track.id
+            seenSongs += songKey
+            result += track
+        }
+        return result
+    }
+
+    private fun normalize(value: String): String {
+        val withoutDiacritics = Normalizer.normalize(value, Normalizer.Form.NFKD)
+            .replace(Regex("\\p{M}+"), "")
+        val lower = withoutDiacritics.lowercase(Locale.ROOT)
+        val withoutApostrophes = lower.replace(Regex("['’`ʼ]"), "")
+        return withoutApostrophes
+            .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+            .trim()
+            .replace(Regex("\\s+"), " ")
+    }
 }

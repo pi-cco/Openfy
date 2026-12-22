@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,6 +72,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -112,6 +114,33 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
     var openCard by remember { mutableStateOf<HomeCard?>(null) }
     var activeFilter by remember { mutableStateOf(HomeFilter.ALL) }
     val bottomPadding = LocalBottomOverlayPadding.current
+    val filterListState = rememberLazyListState()
+    val density = LocalDensity.current
+
+    LaunchedEffect(activeFilter) {
+        val selectedIndex = HomeFilter.values().indexOf(activeFilter)
+        if (selectedIndex < 0) return@LaunchedEffect
+        val layoutInfo = filterListState.layoutInfo
+        if (layoutInfo.totalItemsCount == 0) return@LaunchedEffect
+        val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == selectedIndex }
+        if (itemInfo == null) {
+            filterListState.animateScrollToItem(selectedIndex)
+        } else if (HomeUiPolicy.isChipClipped(
+                itemOffset = itemInfo.offset,
+                itemSize = itemInfo.size,
+                viewportStart = layoutInfo.viewportStartOffset,
+                viewportEnd = layoutInfo.viewportEndOffset
+            )
+        ) {
+            val marginPx = with(density) { 16.dp.roundToPx() }
+            val delta = if (itemInfo.offset < layoutInfo.viewportStartOffset) {
+                itemInfo.offset - layoutInfo.viewportStartOffset - marginPx
+            } else {
+                (itemInfo.offset + itemInfo.size - layoutInfo.viewportEndOffset) + marginPx
+            }
+            if (delta != 0) filterListState.animateScrollBy(delta.toFloat())
+        }
+    }
 
     val openCardTarget: (HomeCard) -> Unit = { card ->
         when (card.kind) {
@@ -141,7 +170,7 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
                 HomeCard(
                     key = "album:${name.lowercase(Locale.ROOT)}",
                     title = name,
-                    subtitle = "Album · ${items.size} song${if (items.size == 1) "" else "s"}",
+                    subtitle = UiTextPolicy.collectionSubtitle("Album", UiTextPolicy.songs(items.size)),
                     artwork = items.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
                     kind = HomeKind.ALBUM,
                     tracks = items
@@ -158,7 +187,7 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
                 HomeCard(
                     key = "artist:${name.lowercase(Locale.ROOT)}",
                     title = name,
-                    subtitle = "Artist · ${items.size} song${if (items.size == 1) "" else "s"}",
+                    subtitle = UiTextPolicy.collectionSubtitle("Artist", UiTextPolicy.songs(items.size)),
                     artwork = items.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
                     kind = HomeKind.ARTIST,
                     tracks = items.sortedByDescending { t -> t.playCount }
@@ -190,7 +219,7 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
             HomeCard(
                 key = "playlist:${it.id}",
                 title = it.name,
-                subtitle = "Playlist · ${it.trackCount} song${if (it.trackCount == 1) "" else "s"}",
+                subtitle = UiTextPolicy.collectionSubtitle("Playlist", UiTextPolicy.songs(it.trackCount)),
                 artwork = it.artwork,
                 kind = HomeKind.PLAYLIST,
                 tracks = emptyList(),
@@ -205,7 +234,7 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
                 HomeCard(
                     key = "genre:$name",
                     title = name,
-                    subtitle = "${items.size} song${if (items.size == 1) "" else "s"}",
+                    subtitle = UiTextPolicy.songs(items.size),
                     artwork = items.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
                     kind = HomeKind.GENRE,
                     tracks = items
@@ -220,7 +249,7 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
             HomeCard(
                 key = "liked",
                 title = "Liked Songs",
-                subtitle = "Playlist · ${favoriteIds.size} song${if (favoriteIds.size == 1) "" else "s"}",
+                subtitle = UiTextPolicy.collectionSubtitle("Playlist", UiTextPolicy.songs(favoriteIds.size)),
                 artwork = likedTracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
                 kind = HomeKind.LIKED,
                 tracks = likedTracks
@@ -262,6 +291,7 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
 
                 item(key = "home-filters") {
                     LazyRow(
+                        state = filterListState,
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(top = 4.dp, bottom = 14.dp)
@@ -511,10 +541,26 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
 
 @Composable
 private fun HomeHeader(greeting: String, vm: AppViewModel) {
-    OpenfyScreenHeader(
-        title = greeting,
-        titleStyle = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
-        leading = {
+    val downloadQueue by vm.downloadQueue.collectAsState()
+    val sleepRemaining by PlayerController.sleepRemainingSeconds.collectAsState()
+    val sleepEndOfTrack by PlayerController.sleepEndOfTrack.collectAsState()
+    val hasDownloadBanner = downloadQueue.any {
+        it.state == DownloadState.QUEUED ||
+            it.state == DownloadState.DOWNLOADING ||
+            it.state == DownloadState.FAILED
+    }
+    val showSecondaryActions = hasDownloadBanner || sleepRemaining > 0L || sleepEndOfTrack
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Box(
                 modifier = Modifier
                     .size(34.dp)
@@ -528,14 +574,31 @@ private fun HomeHeader(greeting: String, vm: AppViewModel) {
                     modifier = Modifier.size(38.dp)
                 )
             }
-        },
-        actions = {
-            SleepTimerStatus()
-            DownloadStatusControl(vm)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = greeting,
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+                color = OpenfyColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
             OfflineOnlyToggle(vm)
+            Spacer(Modifier.width(6.dp))
             TopBarMenu(vm)
         }
-    )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = if (showSecondaryActions) 8.dp else 0.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End
+        ) {
+            SleepTimerStatus()
+            DownloadStatusControl(vm)
+        }
+    }
 }
 
 @Composable
@@ -708,13 +771,27 @@ private fun QuickCard(
     val shape = RoundedCornerShape(8.dp)
     Row(
         modifier = modifier
-            .height(56.dp)
+            .heightIn(min = 56.dp)
             .clip(shape)
             .background(Color.White.copy(alpha = if (active) 0.13f else 0.08f))
             .combinedClickable(onClick = onClick, onLongClick = onPlay),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        HomeArtwork(card = card, size = 56.dp, corner = 0.dp, vm = vm)
+        Box(modifier = Modifier.size(56.dp)) {
+            HomeArtwork(card = card, size = 56.dp, corner = 0.dp, vm = vm)
+            if (active) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                ) {
+                    PlayingIndicator(playing = playing)
+                }
+            }
+        }
         Spacer(Modifier.width(10.dp))
         Text(
             text = card.title,
@@ -725,14 +802,8 @@ private fun QuickCard(
             color = if (active) OpenfyColors.BrightHighlight else OpenfyColors.TextPrimary,
             modifier = Modifier
                 .weight(1f)
-                .padding(end = if (active) 6.dp else 10.dp)
+                .padding(end = 10.dp, top = 4.dp, bottom = 4.dp)
         )
-        if (active) {
-            PlayingIndicator(
-                playing = playing,
-                modifier = Modifier.padding(end = 10.dp)
-            )
-        }
     }
 }
 
@@ -787,7 +858,10 @@ private fun TopPlayedCard(
         )
         Spacer(Modifier.height(2.dp))
         Text(
-            text = "${track.artist} · ${track.playCount} play${if (track.playCount == 1) "" else "s"}",
+            text = listOfNotNull(
+                track.artist.takeIf { it.isNotBlank() },
+                UiTextPolicy.plays(track.playCount)
+            ).joinToString(" · "),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.bodySmall,
@@ -964,6 +1038,29 @@ private fun HomeCardSheet(card: HomeCard, vm: AppViewModel, onDismiss: () -> Uni
         if (isAlbum) AlbumTrackMergePolicy.merge(tracks, onlineTracks)
         else tracks.map { AlbumSheetTrack.Downloaded(it) }
     }
+    val primaryArtist = albumArtist.ifBlank {
+        mergedTracks.firstOrNull { it.artist.isNotBlank() }?.artist.orEmpty()
+    }
+    val totalDurationSeconds = remember(mergedTracks) {
+        mergedTracks.sumOf { it.durationSeconds }
+    }
+    val sheetSubtitle = if (isAlbum) {
+        HomeUiPolicy.albumSheetSubtitle(
+            artist = primaryArtist,
+            trackCount = mergedTracks.size,
+            totalDurationSeconds = totalDurationSeconds
+        )
+    } else {
+        HomeUiPolicy.sheetDetailSubtitle(
+            kindLabel = if (card.kind == HomeKind.LIKED) "Playlist" else card.kind.name,
+            cardSubtitle = card.subtitle
+        )
+    }
+    val queueableTracks = remember(mergedTracks) {
+        AlbumTrackMergePolicy.queueableTracks(
+            mergedTracks.filterIsInstance<AlbumSheetTrack.Downloaded>().map { it.entity }
+        )
+    }
     var optionsOnlineTrack by remember { mutableStateOf<Track?>(null) }
 
     optionsOnlineTrack?.let { onlineTrack ->
@@ -1030,9 +1127,11 @@ private fun HomeCardSheet(card: HomeCard, vm: AppViewModel, onDismiss: () -> Uni
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = card.subtitle,
+                        text = sheetSubtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = OpenfyColors.TextSecondary
+                        color = OpenfyColors.TextSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1066,7 +1165,17 @@ private fun HomeCardSheet(card: HomeCard, vm: AppViewModel, onDismiss: () -> Uni
                 }
                 Spacer(Modifier.weight(1f))
                 OpenfyPlayFab(
-                    onClick = { playHomeCard(card, vm); onDismiss() },
+                    onClick = {
+                        if (isAlbum) {
+                            vm.playDownloadedTracks(
+                                queueableTracks,
+                                shuffle = vm.currentShuffleMode()
+                            )
+                        } else {
+                            playHomeCard(card, vm)
+                        }
+                        onDismiss()
+                    },
                     size = 50.dp,
                     enabled = tracks.isNotEmpty() || card.playlistId != null
                 )
@@ -1094,7 +1203,7 @@ private fun HomeCardSheet(card: HomeCard, vm: AppViewModel, onDismiss: () -> Uni
                                             vm.playGenre(card.title, shuffle = true, startTrackId = track.id)
                                         } else {
                                             vm.playDownloadedTracks(
-                                                AlbumTrackMergePolicy.queueableTracks(card.tracks),
+                                                queueableTracks,
                                                 shuffle = vm.currentShuffleMode(),
                                                 startTrackId = track.id
                                             )
@@ -1173,13 +1282,13 @@ private fun HomeCardSheet(card: HomeCard, vm: AppViewModel, onDismiss: () -> Uni
                                     val dur = if (onlineTrack.durationSeconds > 0) formatTime(onlineTrack.durationSeconds * 1000L) else ""
                                     Text(
                                         text = listOfNotNull(
-                                            onlineTrack.displayArtist,
-                                            dur.takeIf { it.isNotEmpty() },
-                                            "Not downloaded"
+                                            "Not downloaded",
+                                            onlineTrack.displayArtist.takeIf { it.isNotBlank() },
+                                            dur.takeIf { it.isNotEmpty() }
                                         ).joinToString(" · "),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = OpenfyColors.TextTertiary,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
@@ -1268,7 +1377,7 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
             HomeCard(
                 key = "artist-album-card:$albumName",
                 title = albumName,
-                subtitle = "${albumTracks.size} song${if (albumTracks.size == 1) "" else "s"}",
+                subtitle = UiTextPolicy.songs(albumTracks.size),
                 artwork = albumTracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
                 kind = HomeKind.ALBUM,
                 tracks = albumTracks
@@ -1371,7 +1480,7 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "${artistTracks.size} downloaded song${if (artistTracks.size == 1) "" else "s"} · ${albums.size} album${if (albums.size == 1) "" else "s"}",
+                            text = "${UiTextPolicy.countNoun(artistTracks.size, "downloaded song")} · ${UiTextPolicy.albums(albums.size)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.76f)
                         )
@@ -1764,7 +1873,7 @@ internal fun CollectionPreviewSheet(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = if (tracks.isEmpty() && loading) "Loading tracks…"
-                        else "${tracks.size} song${if (tracks.size == 1) "" else "s"} · $downloadedCount downloaded",
+                        else "${UiTextPolicy.songs(tracks.size)} · ${UiTextPolicy.countNoun(downloadedCount, "downloaded", "downloaded")}",
                         style = MaterialTheme.typography.bodySmall,
                         color = OpenfyColors.TextSecondary
                     )

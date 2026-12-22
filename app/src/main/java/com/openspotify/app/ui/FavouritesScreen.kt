@@ -89,6 +89,7 @@ fun FavouritesScreen(
     var showCreate by remember { mutableStateOf(false) }
     var renamingPlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
     var optionsPlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
+    var pendingDeletePlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
     val bottomPadding = LocalBottomOverlayPadding.current
 
     fun handleDetailBack() {
@@ -117,10 +118,7 @@ fun FavouritesScreen(
             playlist = openPlaylist,
             onBack = ::handleDetailBack,
             onRename = { renamingPlaylist = openPlaylist },
-            onDelete = {
-                vm.deletePlaylist(openPlaylist.id)
-                handleDetailBack()
-            },
+            onDelete = { pendingDeletePlaylist = openPlaylist },
             bottomPadding = bottomPadding
         )
         initialPlaylistId != null && playlistsState == null -> {
@@ -198,7 +196,7 @@ fun FavouritesScreen(
                                     )
                                     Spacer(Modifier.height(2.dp))
                                     Text(
-                                        text = "${favorites.size} song${if (favorites.size == 1) "" else "s"}",
+                                        text = UiTextPolicy.songs(favorites.size),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = Color.White.copy(alpha = 0.78f)
                                     )
@@ -344,7 +342,7 @@ fun FavouritesScreen(
                                     val dur = formatFavTotalDuration(playlist.totalDurationSeconds)
                                     Text(
                                         text = buildString {
-                                            append("${playlist.trackCount} song${if (playlist.trackCount == 1) "" else "s"}")
+                                            append(UiTextPolicy.songs(playlist.trackCount))
                                             if (dur.isNotEmpty()) append(" · $dur")
                                         },
                                         style = MaterialTheme.typography.bodySmall,
@@ -368,15 +366,31 @@ fun FavouritesScreen(
     optionsPlaylist?.let { playlist ->
         TrackOptionsSheet(
             title = playlist.name,
-            subtitle = "${playlist.trackCount} song${if (playlist.trackCount == 1) "" else "s"}",
+            subtitle = UiTextPolicy.songs(playlist.trackCount),
             artworkUrl = playlist.artwork,
             actions = listOf(
                 SheetAction("Play", Icons.Rounded.PlayArrow) { vm.playPlaylist(playlist.id) },
                 SheetAction("Shuffle", Icons.Rounded.Shuffle) { vm.playPlaylist(playlist.id, shuffle = true) },
                 SheetAction("Rename playlist", Icons.Rounded.Edit) { renamingPlaylist = playlist },
-                SheetAction("Delete playlist", Icons.Rounded.Delete, destructive = true) { vm.deletePlaylist(playlist.id) }
+                SheetAction("Delete playlist", Icons.Rounded.Delete, destructive = true) {
+                    pendingDeletePlaylist = playlist
+                }
             ),
             onDismiss = { optionsPlaylist = null }
+        )
+    }
+
+    pendingDeletePlaylist?.let { playlist ->
+        ConfirmRemoveSheet(
+            title = "Delete playlist?",
+            message = "\"${playlist.name}\" will be permanently deleted. Your liked songs and downloads stay intact.",
+            confirmLabel = "Delete",
+            onDismiss = { pendingDeletePlaylist = null },
+            onConfirm = {
+                vm.deletePlaylist(playlist.id)
+                pendingDeletePlaylist = null
+                handleDetailBack()
+            }
         )
     }
 
@@ -412,6 +426,7 @@ private fun LikedSongsDetail(
     val isPlaying by PlayerController.isPlaying.collectAsState()
     var addTarget by remember { mutableStateOf<Track?>(null) }
     var optionsTarget by remember { mutableStateOf<FavoriteTrackEntity?>(null) }
+    var pendingRemoveFavorite by remember { mutableStateOf<FavoriteTrackEntity?>(null) }
     var searchText by remember { mutableStateOf("") }
 
     val trackFileSizes by vm.trackFileSizes.collectAsState()
@@ -461,7 +476,7 @@ private fun LikedSongsDetail(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "${favorites.size} song${if (favorites.size == 1) "" else "s"}",
+                        text = UiTextPolicy.songs(favorites.size),
                         style = MaterialTheme.typography.bodyMedium,
                         color = Color.White.copy(alpha = 0.72f)
                     )
@@ -577,7 +592,7 @@ private fun LikedSongsDetail(
                             }
                         }
                         IconButton(
-                            onClick = { vm.toggleFavorite(favorite.toTrack()) },
+                            onClick = { pendingRemoveFavorite = favorite },
                             modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
@@ -617,9 +632,24 @@ private fun LikedSongsDetail(
                 if (!isDownloaded) {
                     add(SheetAction("Download", Icons.Rounded.Download) { vm.downloadTrack(favorite.toTrack()) })
                 }
-                add(SheetAction("Remove from liked", Icons.Rounded.Favorite, destructive = true) { vm.toggleFavorite(favorite.toTrack()) })
+                add(SheetAction("Remove from liked", Icons.Rounded.Favorite, destructive = true) {
+                    pendingRemoveFavorite = favorite
+                })
             },
             onDismiss = { optionsTarget = null }
+        )
+    }
+
+    pendingRemoveFavorite?.let { favorite ->
+        ConfirmRemoveSheet(
+            title = "Remove from Liked Songs?",
+            message = "\"${favorite.title}\" will be removed from your Liked Songs.",
+            confirmLabel = "Remove",
+            onDismiss = { pendingRemoveFavorite = null },
+            onConfirm = {
+                vm.toggleFavorite(favorite.toTrack())
+                pendingRemoveFavorite = null
+            }
         )
     }
 
@@ -645,6 +675,7 @@ private fun PlaylistDetail(
     var searchText by remember { mutableStateOf("") }
     var reorderMode by remember { mutableStateOf(false) }
     var optionsItem by remember { mutableStateOf<Pair<Int, PlaylistTrackEntity>?>(null) }
+    var pendingRemoveTrack by remember { mutableStateOf<PlaylistTrackEntity?>(null) }
 
     val trackFileSizes by vm.trackFileSizes.collectAsState()
     val downloadedIds = remember(downloads, trackFileSizes) {
@@ -719,7 +750,7 @@ private fun PlaylistDetail(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = buildString {
-                            append("${tracks.size} song${if (tracks.size == 1) "" else "s"}")
+                            append(UiTextPolicy.songs(tracks.size))
                             if (totalDur.isNotEmpty()) append(" · $totalDur")
                         },
                         style = MaterialTheme.typography.bodySmall,
@@ -900,9 +931,24 @@ private fun PlaylistDetail(
                 if (canReorder && index < filteredTracks.lastIndex) {
                     add(SheetAction("Move down", Icons.Rounded.KeyboardArrowDown) { vm.movePlaylistTrack(playlist.id, index, index + 1) })
                 }
-                add(SheetAction("Remove from playlist", Icons.Rounded.Delete, destructive = true) { vm.removeTrackFromPlaylist(playlist.id, item.trackId) })
+                add(SheetAction("Remove from playlist", Icons.Rounded.Delete, destructive = true) {
+                    pendingRemoveTrack = item
+                })
             },
             onDismiss = { optionsItem = null }
+        )
+    }
+
+    pendingRemoveTrack?.let { item ->
+        ConfirmRemoveSheet(
+            title = "Remove from playlist?",
+            message = "\"${item.title}\" will be removed from \"${playlist.name}\". The song itself is not deleted.",
+            confirmLabel = "Remove",
+            onDismiss = { pendingRemoveTrack = null },
+            onConfirm = {
+                vm.removeTrackFromPlaylist(playlist.id, item.trackId)
+                pendingRemoveTrack = null
+            }
         )
     }
 
@@ -1050,7 +1096,7 @@ internal fun AddToPlaylistDialog(vm: AppViewModel, track: Track, onDismiss: () -
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(playlist.name, style = MaterialTheme.typography.titleSmall, color = OpenfyColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${playlist.trackCount} songs", style = MaterialTheme.typography.bodySmall, color = OpenfyColors.TextSecondary)
+                                Text(UiTextPolicy.songs(playlist.trackCount), style = MaterialTheme.typography.bodySmall, color = OpenfyColors.TextSecondary)
                             }
                         }
                     }
@@ -1147,6 +1193,51 @@ private fun AddTracksSheet(
                         }
                         onDismiss()
                     },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+        }
+    }
+}
+
+@Composable
+private fun ConfirmRemoveSheet(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    OpenfyModalSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmall,
+                color = OpenfyColors.TextPrimary
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = OpenfyColors.TextSecondary
+            )
+            Spacer(Modifier.height(20.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OpenfyTonalPillButton(
+                    text = "Cancel",
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f)
+                )
+                OpenfyPrimaryPillButton(
+                    text = confirmLabel,
+                    containerColor = OpenfyColors.ErrorRed,
+                    contentColor = Color.White,
+                    onClick = onConfirm,
                     modifier = Modifier.weight(1f)
                 )
             }

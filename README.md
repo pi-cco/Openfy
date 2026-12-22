@@ -9,7 +9,7 @@ No ads. No subscriptions. No social clutter. Just your music.
 ![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
 ![Media3](https://img.shields.io/badge/Media3-ExoPlayer-4285F4?style=flat-square&logo=google&logoColor=white)
 ![Room](https://img.shields.io/badge/Database-Room%20v5-1DB954?style=flat-square)
-![Version](https://img.shields.io/badge/Version-1.0.3-111111?style=flat-square)
+![Version](https://img.shields.io/badge/Version-1.0.4-111111?style=flat-square)
 
 </div>
 
@@ -22,9 +22,10 @@ No ads. No subscriptions. No social clutter. Just your music.
 ### 🎨 Design & Experience
 - **Spotify-inspired dark UI** with bundled **Plus Jakarta Sans** typography, edge-to-edge transparent headers, and smooth animations.
 - **Dynamic artwork theming** — accents on the mini player, full player, lyrics card, and album/genre sheets adapt to the current cover art.
-- **Floating mini player** with animated equalizer indicator, favorite, quick download, play/pause, and **horizontal swipe** to skip tracks.
+- **Floating mini player** with animated equalizer indicator, favorite, quick download, play/pause, and **horizontal swipe** to skip tracks. Stale playback errors clear automatically once playback resumes.
 - **Full-screen player** with **swipe left/right on the artwork** to change tracks, swipe down to dismiss, interactive synced lyrics (tap any line to seek, full-screen view, copy), and **Delete from device** inside the 3-dots menu.
 - **Modern `ModalBottomSheet`s** for track options, settings, download queue, playback speed, and sleep timer.
+- **Keyboard-aware bottom navigation** — the mini player and tab bar stay above the on-screen keyboard so Home and other tabs remain tappable while typing.
 
 ### 🎧 Playback & Queue
 - **Smart playback modes** — local collection **Shuffle**, **Repeat**, and **Global shuffle** (cross-collection mode that plays through its pool without repeats).
@@ -32,12 +33,14 @@ No ads. No subscriptions. No social clutter. Just your music.
 - **Configurable crossfade** (`Off` to `12s`) fading out the ending track and fading in the next.
 - **Playback speed presets** (`0.5x` – `2.0x`).
 - **Enhanced sleep timer** — presets, **End of track**, custom minutes, and `+5 min` extension.
-- **Background playback** via Media3 `MediaLibrarySession` with notification/headset/output-switcher controls and **saved resume position** across restarts.
+- **Background playback** via Media3 `MediaLibrarySession` with lock-screen/notification artwork, headset/output-switcher controls, and **saved resume position** across restarts.
 
 ### 📚 Library & Albums
 - Grouped by **All / Artists / Albums / Genres / Playlists / Recent** with sorting (**Recently added**, **Title A–Z**, **Artist**, **Most played**, **Duration**), inline search, and batch multi-select.
 - **Full song actions everywhere** — 3-dots menu and long-press multi-select work inside **Albums** and **Genres** sheets just like in **All** view.
-- **Complete album tracklists** — downloaded albums also show missing tracks (dimmed, with **Download** and **3-dots**). Automatic album playback only queues **downloaded** songs; tapping a missing track directly streams just that song.
+- **Complete album tracklists** — downloaded albums also show missing tracks (dimmed, with **Download** and **3-dots**). Automatic album playback only queues **downloaded** songs; tapping a missing track directly streams just that song. Album sheet counts, ordering, and numbering reflect the full merged tracklist.
+- **Safe deletions** — deleting tracks or playlists and removing items from playlists or favourites always ask for confirmation first.
+- **Polish** — accurate singular/plural labels (`1 play`, `2 plays`), non-clipped headers and filter chips, and clean card text wrapping.
 - **Artist pages** — preview up to 5 online albums not yet downloaded, expand with **Load all**, and refresh on demand (7-day local metadata cache).
 - **Playlists & Favourites** — create, rename, reorder, filter in-playlist, and **Download missing** tracks.
 - **Playlist importing** — import public **Spotify**, **YouTube Music**, and **YouTube** playlists via URL while preserving track order, artwork, and metadata, avoiding duplicates, and linking tracks already downloaded locally.
@@ -49,6 +52,8 @@ No ads. No subscriptions. No social clutter. Just your music.
 
 ### 🔍 Search & Low-Data Discovery
 - **YouTube & YouTube Music search** without an official API key, upload-age filtering, long-press multi-select, and direct artist navigation.
+- **Clear connection feedback** — search, artist refresh, and downloads pre-check connectivity and show a readable error instead of silently returning empty results.
+- **Complete song metadata** — search results and downloads fill in missing duration, album, genre, and artwork from open metadata APIs; collection cards avoid duplicated labels like `Album · Album`.
 - **Instant clear** — clearing the search bar cancels in-flight requests and jumps right back to **Recent searches**, **Discover for you**, and **Browse all**.
 - **Discover for you** — personalized discovery cards computed locally from your play counts, favorites, and recency (zero extra network calls).
 - **Live-cached genres** — real genres fetched from Deezer and cached for 7 days (skipped automatically in **Offline only** or **Low data** mode).
@@ -59,6 +64,7 @@ No ads. No subscriptions. No social clutter. Just your music.
 - **Automatic migration** — switching storage safely moves existing downloaded files (copy → verify size → update DB → remove old).
 - **Smart SD card fallback** — if the SD card is removed, new downloads fall back to Internal storage with a warning; when the card returns, Openfy prompts you to move those songs back.
 - **Wi-Fi only / Cellular** download network controls, duplicate handling (**Ask / Replace / Keep both / Skip**), automatic retry, and stream cache management.
+- **Friendly download feedback** — connectivity is checked before queuing and when resuming, long failure messages scroll smoothly with retry/dismiss actions, and the status pill clears itself once the queue finishes instead of lingering on Search.
 
 ---
 

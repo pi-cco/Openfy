@@ -22,7 +22,8 @@ data class TrackMetadata(
     val artist: String? = null,
     val album: String? = null,
     val genre: String? = null,
-    val artwork: String? = null
+    val artwork: String? = null,
+    val durationSeconds: Long? = null
 )
 
 /**
@@ -60,17 +61,24 @@ class MetadataEnricher {
     }
 
     suspend fun enrich(track: Track): Track = withContext(Dispatchers.IO) {
-        if (!needsWork(track.artist, track.album, track.genre, track.thumbnailUrl)) {
+        if (!needsWork(track)) {
             return@withContext track
         }
         val meta = lookup(track)
-        track.copy(
-            artist = keepOrFill(track.artist, meta.artist, "Unknown artist"),
-            album = keepOrFill(track.album, meta.album, "Uncategorized"),
-            genre = keepOrFill(track.genre, meta.genre, "Uncategorized"),
-            thumbnailUrl = if (track.thumbnailUrl.isNullOrBlank()) meta.artwork else track.thumbnailUrl
-        )
+        applyMetadata(track, meta)
     }
+
+    internal fun applyMetadata(track: Track, meta: TrackMetadata): Track = track.copy(
+        artist = keepOrFill(track.artist, meta.artist, "Unknown artist"),
+        album = keepOrFill(track.album, meta.album, "Uncategorized"),
+        genre = keepOrFill(track.genre, meta.genre, "Uncategorized"),
+        thumbnailUrl = if (track.thumbnailUrl.isNullOrBlank()) meta.artwork else track.thumbnailUrl,
+        durationSeconds = if (track.durationSeconds > 0) {
+            track.durationSeconds
+        } else {
+            meta.durationSeconds ?: track.durationSeconds
+        }
+    )
 
     private suspend fun lookup(track: Track): TrackMetadata {
         val key = "${norm(track.displayArtist)}|${norm(track.displayTitle)}"
@@ -89,15 +97,19 @@ class MetadataEnricher {
 
     private suspend fun fromItunes(query: String, track: Track): TrackMetadata {
         val url = "https://itunes.apple.com/search?term=${encoded(query)}&entity=song&limit=5&country=US"
-        val root = JSONObject(get(url))
+        return parseItunesMetadata(get(url), track.displayTitle, track.displayArtist)
+    }
+
+    internal fun parseItunesMetadata(json: String, sourceTitle: String, sourceArtist: String): TrackMetadata {
+        val root = parseRoot(json) ?: return TrackMetadata()
         val results = root.optJSONArray("results") ?: return TrackMetadata()
         var best: JSONObject? = null
         var bestScore = -1.0
         for (i in 0 until results.length()) {
             val item = results.optJSONObject(i) ?: continue
             val score = score(
-                sourceTitle = track.displayTitle,
-                sourceArtist = track.displayArtist,
+                sourceTitle = sourceTitle,
+                sourceArtist = sourceArtist,
                 candidateTitle = item.optNullableString("trackName").orEmpty(),
                 candidateArtist = item.optNullableString("artistName").orEmpty()
             )
@@ -107,28 +119,50 @@ class MetadataEnricher {
             }
         }
         val item = best ?: return TrackMetadata()
-        if (bestScore < 0.3) return TrackMetadata()
+        if (bestScore < MIN_MATCH_SCORE) return TrackMetadata()
         val artwork = item.optNullableString("artworkUrl100")
             ?.replace("100x100bb", "600x600bb")
+        val durationMs = item.optPositiveLong("trackTimeMillis")
         return TrackMetadata(
             artist = item.optNullableString("artistName"),
             album = item.optNullableString("collectionName"),
             genre = item.optNullableString("primaryGenreName"),
-            artwork = artwork
+            artwork = artwork,
+            durationSeconds = durationMs?.let { (it / 1000L).takeIf { seconds -> seconds > 0L } }
         )
     }
 
     private suspend fun fromDeezer(query: String, track: Track): TrackMetadata {
         val url = "https://api.deezer.com/search?q=${encoded(query)}&limit=5"
-        val root = JSONObject(get(url))
-        val data = root.optJSONArray("data") ?: return TrackMetadata()
+        val root = parseRoot(get(url)) ?: return TrackMetadata()
+        val item = selectBestDeezerItem(root, track.displayTitle, track.displayArtist)
+            ?: return TrackMetadata()
+        val metadata = deezerMetadataFromItem(item)
+        if (!metadata.genre.isNullOrBlank()) return metadata
+        val albumId = item.optJSONObject("album")?.optNullableString("id") ?: return metadata
+        val genre = safeCall {
+            val albumRoot = parseRoot(get("https://api.deezer.com/album/$albumId"))
+            albumRoot?.optJSONObject("genres")?.optJSONArray("data")
+                ?.optJSONObject(0)?.optNullableString("name")
+        }
+        return if (genre.isNullOrBlank()) metadata else metadata.copy(genre = genre)
+    }
+
+    internal fun parseDeezerMetadata(json: String, sourceTitle: String, sourceArtist: String): TrackMetadata {
+        val root = parseRoot(json) ?: return TrackMetadata()
+        val item = selectBestDeezerItem(root, sourceTitle, sourceArtist) ?: return TrackMetadata()
+        return deezerMetadataFromItem(item)
+    }
+
+    private fun selectBestDeezerItem(root: JSONObject, sourceTitle: String, sourceArtist: String): JSONObject? {
+        val data = root.optJSONArray("data") ?: return null
         var best: JSONObject? = null
         var bestScore = -1.0
         for (i in 0 until data.length()) {
             val item = data.optJSONObject(i) ?: continue
             val score = score(
-                sourceTitle = track.displayTitle,
-                sourceArtist = track.displayArtist,
+                sourceTitle = sourceTitle,
+                sourceArtist = sourceArtist,
                 candidateTitle = item.optNullableString("title").orEmpty(),
                 candidateArtist = item.optJSONObject("artist")?.optNullableString("name").orEmpty()
             )
@@ -137,26 +171,40 @@ class MetadataEnricher {
                 bestScore = score
             }
         }
-        val item = best ?: return TrackMetadata()
-        if (bestScore < 0.3) return TrackMetadata()
+        return best?.takeIf { bestScore >= MIN_MATCH_SCORE }
+    }
+
+    private fun deezerMetadataFromItem(item: JSONObject): TrackMetadata {
         val album = item.optJSONObject("album")
-        var genre = album?.optJSONObject("genres")?.optJSONArray("data")
+        val genre = album?.optJSONObject("genres")?.optJSONArray("data")
             ?.optJSONObject(0)?.optNullableString("name")
-        val albumId = album?.optNullableString("id")
-        if (genre.isNullOrBlank() && albumId != null) {
-            genre = safeCall {
-                val albumRoot = JSONObject(get("https://api.deezer.com/album/$albumId"))
-                albumRoot.optJSONObject("genres")?.optJSONArray("data")
-                    ?.optJSONObject(0)?.optNullableString("name")
-            }
-        }
         return TrackMetadata(
             artist = item.optJSONObject("artist")?.optNullableString("name"),
             album = album?.optNullableString("title"),
             genre = genre,
             artwork = album?.optNullableString("cover_xl")
-                ?: album?.optNullableString("cover_big")
+                ?: album?.optNullableString("cover_big"),
+            durationSeconds = item.optPositiveLong("duration")
         )
+    }
+
+    private fun parseRoot(json: String): JSONObject? {
+        if (json.isBlank()) return null
+        return try {
+            JSONObject(json)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun JSONObject.optPositiveLong(key: String): Long? {
+        if (!has(key) || isNull(key)) return null
+        val value = when (val raw = opt(key)) {
+            is Number -> raw.toLong()
+            is String -> raw.trim().toLongOrNull()
+            else -> null
+        } ?: return null
+        return value.takeIf { it > 0L }
     }
 
     private suspend fun get(url: String): String {
@@ -209,8 +257,9 @@ class MetadataEnricher {
 
     private fun encoded(value: String): String = URLEncoder.encode(value, "UTF-8")
 
-    private fun needsWork(artist: String?, album: String?, genre: String?, artwork: String?): Boolean =
-        isPlaceholder(artist) || isPlaceholder(album) || isPlaceholder(genre) || artwork.isNullOrBlank()
+    private fun needsWork(track: Track): Boolean =
+        isPlaceholder(track.artist) || isPlaceholder(track.album) || isPlaceholder(track.genre) ||
+            track.thumbnailUrl.isNullOrBlank() || track.durationSeconds <= 0L
 
     private fun isPlaceholder(value: String?): Boolean {
         if (value.isNullOrBlank()) return true
@@ -223,9 +272,11 @@ class MetadataEnricher {
     }
 
     private fun TrackMetadata.hasUsefulData(): Boolean =
-        !artist.isNullOrBlank() || !album.isNullOrBlank() || !genre.isNullOrBlank() || !artwork.isNullOrBlank()
+        !artist.isNullOrBlank() || !album.isNullOrBlank() || !genre.isNullOrBlank() ||
+            !artwork.isNullOrBlank() || (durationSeconds != null && durationSeconds > 0L)
 
     companion object {
+        private const val MIN_MATCH_SCORE = 0.3
         private val STOP_WORDS = setOf(
             "the", "and", "for", "with", "from", "your", "this", "that", "radio", "official", "music", "video", "hd", "hq"
         )

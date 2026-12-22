@@ -230,7 +230,7 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "${selected.size} selected",
+                                text = UiTextPolicy.countNoun(selected.size, "selected", "selected"),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = OpenfyColors.TextPrimary,
                                 modifier = Modifier.weight(1f)
@@ -279,12 +279,47 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
                     }
 
                     if (message.isNotBlank()) {
-                        Text(
-                            text = message,
-                            color = if (isError) OpenfyColors.ErrorRed else OpenfyColors.BrightHighlight,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
-                        )
+                        val bannerColor = if (isError) OpenfyColors.ErrorRed else OpenfyColors.BrightHighlight
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(bannerColor.copy(alpha = if (isError) 0.14f else 0.10f))
+                                .border(0.75.dp, bannerColor.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isError) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudOff,
+                                    contentDescription = null,
+                                    tint = bannerColor,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                            }
+                            Text(
+                                text = message,
+                                color = bannerColor,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isError) FontWeight.Medium else FontWeight.Normal,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isError && query.isNotBlank() && !loading) {
+                                TextButton(
+                                    onClick = ::submitSearch,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                                ) {
+                                    Text(
+                                        text = "Retry",
+                                        color = bannerColor,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     if (items.isNotEmpty()) {
@@ -304,7 +339,7 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
                                 val count = items.count { it.kind == kind }
                                 if (count > 0) {
                                     OpenfyPillChip(
-                                        label = "${kind.label}s",
+                                        label = kind.pluralLabel(),
                                         selected = kindFilter == kind,
                                         onClick = { kindFilter = if (kindFilter == kind) null else kind }
                                     )
@@ -429,7 +464,7 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
                             OpenfyEmptyState(
                                 icon = Icons.Rounded.Tune,
                                 title = "Nothing matches these filters",
-                                subtitle = "Clear your active filters to see all ${items.size} results.",
+                                subtitle = "Clear your active filters to see all ${UiTextPolicy.countNoun(items.size, "result")}.",
                                 actionLabel = "Reset filters",
                                 onAction = {
                                     kindFilter = null
@@ -457,10 +492,10 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
                                     if (section.isEmpty()) continue
                                     item(key = "header-${kind.name}") {
                                         SectionHeading(
-                                            title = "${kind.label}s",
+                                            title = kind.pluralLabel(),
                                             action = {
                                                 Text(
-                                                    text = "${section.size}",
+                                                    text = countLabel(kind, section.size),
                                                     style = MaterialTheme.typography.labelMedium,
                                                     color = OpenfyColors.TextTertiary
                                                 )
@@ -916,7 +951,7 @@ private fun CollectionCard(
         )
         Spacer(Modifier.height(2.dp))
         Text(
-            text = if (item.subtitle.isBlank()) item.kind.label else "${item.kind.label} · ${item.subtitle}",
+            text = UiTextPolicy.collectionSubtitle(item.kind.label, item.subtitle),
             style = MaterialTheme.typography.bodySmall,
             color = OpenfyColors.TextSecondary,
             maxLines = 1,
@@ -924,4 +959,18 @@ private fun CollectionCard(
             textAlign = if (isArtist) TextAlign.Center else TextAlign.Start
         )
     }
+}
+
+private fun SearchItemKind.pluralLabel(): String = when (this) {
+    SearchItemKind.SONG -> "Songs"
+    SearchItemKind.ALBUM -> "Albums"
+    SearchItemKind.ARTIST -> "Artists"
+    SearchItemKind.PLAYLIST -> "Playlists"
+}
+
+private fun countLabel(kind: SearchItemKind, count: Int): String = when (kind) {
+    SearchItemKind.SONG -> UiTextPolicy.songs(count)
+    SearchItemKind.ALBUM -> UiTextPolicy.albums(count)
+    SearchItemKind.ARTIST -> UiTextPolicy.artists(count)
+    SearchItemKind.PLAYLIST -> UiTextPolicy.playlists(count)
 }

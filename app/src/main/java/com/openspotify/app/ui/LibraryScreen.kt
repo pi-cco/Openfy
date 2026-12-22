@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -130,6 +131,10 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
     var editing by remember { mutableStateOf<DownloadedTrackEntity?>(null) }
     var selectionMode by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var pendingDeleteTrack by remember { mutableStateOf<DownloadedTrackEntity?>(null) }
+    var pendingDeletePlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
+    var pendingUnfavoriteTrack by remember { mutableStateOf<DownloadedTrackEntity?>(null) }
+    var pendingUnfavoriteGroup by remember { mutableStateOf<AppViewModel.LibraryGroup?>(null) }
     var showBatchPlaylistPicker by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
@@ -144,9 +149,17 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
     val albumCatalogTracks by vm.albumCatalogTracks.collectAsState()
     val trackFileSizes by vm.trackFileSizes.collectAsState()
     val searchFocusRequester = remember { FocusRequester() }
+    val modeListState = rememberLazyListState()
 
     LaunchedEffect(searchOpen) {
         if (searchOpen) runCatching { searchFocusRequester.requestFocus() }
+    }
+
+    LaunchedEffect(mode) {
+        val index = modes.indexOf(mode)
+        if (index >= 0) {
+            modeListState.animateScrollToItem((index - 1).coerceAtLeast(0))
+        }
     }
 
     DisposableEffect(Unit) {
@@ -190,8 +203,8 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
     val totalPlays = remember(tracks) { tracks.sumOf { it.playCount } }
     val summary = remember(tracks.size, totalPlays, totalBytes) {
         buildString {
-            append("${tracks.size} song${if (tracks.size == 1) "" else "s"}")
-            if (totalPlays > 0) append(" · $totalPlays plays")
+            append(UiTextPolicy.songs(tracks.size))
+            if (totalPlays > 0) append(" · ${UiTextPolicy.plays(totalPlays)}")
             if (totalBytes > 0) append(" · ${formatBytes(totalBytes)}")
         }
     }
@@ -233,7 +246,6 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
             } else {
                 OpenfyScreenHeader(
                     title = "Library",
-                    subtitle = summary,
                     actions = {
                         SleepTimerStatus()
                         DownloadStatusControl(vm)
@@ -255,6 +267,16 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                         TopBarMenu(vm)
                     }
                 )
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OpenfyColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                )
             }
 
             AnimatedVisibility(
@@ -274,6 +296,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
 
             // Modern Spotify-style pill category filters (replaces underlined ScrollableTabRow)
             LazyRow(
+                state = modeListState,
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(top = 6.dp, bottom = 8.dp)
@@ -338,7 +361,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${playlists.size} playlist${if (playlists.size == 1) "" else "s"}",
+                        text = UiTextPolicy.playlists(playlists.size),
                         style = MaterialTheme.typography.labelLarge,
                         color = OpenfyColors.TextSecondary,
                         modifier = Modifier.padding(start = 2.dp)
@@ -382,10 +405,10 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                         }
                     } else {
                         val label = when (mode) {
-                            "Artists" -> "${artistGroups.size} artist${if (artistGroups.size == 1) "" else "s"}"
-                            "Albums" -> "${albumGroups.size} album${if (albumGroups.size == 1) "" else "s"}"
-                            "Genres" -> "${genreGroups.size} genre${if (genreGroups.size == 1) "" else "s"}"
-                            else -> "${visibleTracks.size} song${if (visibleTracks.size == 1) "" else "s"}"
+                            "Artists" -> UiTextPolicy.artists(artistGroups.size)
+                            "Albums" -> UiTextPolicy.albums(albumGroups.size)
+                            "Genres" -> UiTextPolicy.countNoun(genreGroups.size, "genre")
+                            else -> UiTextPolicy.songs(visibleTracks.size)
                         }
                         Text(
                             text = label,
@@ -645,13 +668,23 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                     if (isFav) "Remove from liked" else "Add to liked",
                     if (isFav) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
                     tint = if (isFav) OpenfyColors.BrightHighlight else null
-                ) { vm.toggleFavorite(track.id) },
+                ) {
+                    if (isFav) {
+                        openGroup = null
+                        pendingUnfavoriteTrack = track
+                    } else {
+                        vm.toggleFavorite(track.id)
+                    }
+                },
                 SheetAction("Play next", Icons.AutoMirrored.Rounded.QueueMusic) { vm.playNextInQueue(track.toTrack()) },
                 SheetAction("Add to queue", Icons.AutoMirrored.Rounded.PlaylistPlay) { vm.enqueueTrack(track.toTrack()) },
                 SheetAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd) { playlistTarget = track },
                 SheetAction("Edit album & genre", Icons.Rounded.Edit) { editing = track },
                 SheetAction("Select multiple", Icons.Rounded.SelectAll) { enterSelectionWith(track.id) },
-                SheetAction("Delete from device", Icons.Rounded.Delete, destructive = true) { vm.delete(track) }
+                SheetAction("Delete from device", Icons.Rounded.Delete, destructive = true) {
+                    openGroup = null
+                    pendingDeleteTrack = track
+                }
             ),
             onDismiss = { optionsTrack = null }
         )
@@ -660,13 +693,15 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
     optionsPlaylist?.let { playlist ->
         TrackOptionsSheet(
             title = playlist.name,
-            subtitle = "${playlist.trackCount} song${if (playlist.trackCount == 1) "" else "s"}",
+            subtitle = UiTextPolicy.songs(playlist.trackCount),
             artworkUrl = playlist.artwork,
             actions = listOf(
                 SheetAction("Play", Icons.Rounded.PlayArrow) { vm.playPlaylist(playlist.id) },
                 SheetAction("Shuffle", Icons.Rounded.Shuffle) { vm.playPlaylist(playlist.id, shuffle = true) },
                 SheetAction("Open playlist", Icons.Rounded.LibraryMusic) { nav.navigate("favourites/${playlist.id}") },
-                SheetAction("Delete playlist", Icons.Rounded.Delete, destructive = true) { vm.deletePlaylist(playlist.id) }
+                SheetAction("Delete playlist", Icons.Rounded.Delete, destructive = true) {
+                    pendingDeletePlaylist = playlist
+                }
             ),
             onDismiss = { optionsPlaylist = null }
         )
@@ -731,7 +766,16 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                     openGroup = null
                     enterSelectionWith(track.id, latestGroup.name)
                 },
-                onToggleFavorite = { vm.toggleFavoriteTracks(latestGroup.tracks.map { track -> track.toTrack() }) }
+                onToggleFavorite = {
+                    val allFavorite = latestGroup.tracks.isNotEmpty() &&
+                        latestGroup.tracks.all { track -> track.id in favoriteIds }
+                    if (allFavorite) {
+                        openGroup = null
+                        pendingUnfavoriteGroup = latestGroup
+                    } else {
+                        vm.toggleFavoriteTracks(latestGroup.tracks.map { track -> track.toTrack() })
+                    }
+                }
             )
         }
     }
@@ -748,45 +792,69 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
     }
 
     if (confirmDelete) {
-        OpenfyModalSheet(onDismissRequest = { confirmDelete = false }) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "Delete ${selected.size} song${if (selected.size == 1) "" else "s"}?",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = OpenfyColors.TextPrimary
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "The downloaded audio files and library entries will be permanently removed from this device.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = OpenfyColors.TextSecondary
-                )
-                Spacer(Modifier.height(20.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OpenfyTonalPillButton(
-                        text = "Cancel",
-                        onClick = { confirmDelete = false },
-                        modifier = Modifier.weight(1f)
-                    )
-                    OpenfyPrimaryPillButton(
-                        text = "Delete",
-                        containerColor = OpenfyColors.ErrorRed,
-                        contentColor = Color.White,
-                        onClick = {
-                            vm.deleteSelectedLibrary()
-                            confirmDelete = false
-                            exitSelection()
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Spacer(Modifier.height(14.dp))
+        ConfirmDeleteSheet(
+            title = "Delete ${UiTextPolicy.songs(selected.size)}?",
+            message = "The downloaded audio files and library entries will be permanently removed from this device.",
+            confirmLabel = "Delete",
+            onDismiss = { confirmDelete = false },
+            onConfirm = {
+                vm.deleteSelectedLibrary()
+                confirmDelete = false
+                exitSelection()
             }
-        }
+        )
+    }
+
+    pendingDeleteTrack?.let { track ->
+        ConfirmDeleteSheet(
+            title = "Delete song?",
+            message = "\"${track.title}\" and its downloaded audio file will be permanently removed from this device.",
+            confirmLabel = "Delete",
+            onDismiss = { pendingDeleteTrack = null },
+            onConfirm = {
+                vm.delete(track)
+                pendingDeleteTrack = null
+            }
+        )
+    }
+
+    pendingDeletePlaylist?.let { playlist ->
+        ConfirmDeleteSheet(
+            title = "Delete playlist?",
+            message = "\"${playlist.name}\" will be permanently deleted. Downloaded songs in it stay in your library.",
+            confirmLabel = "Delete",
+            onDismiss = { pendingDeletePlaylist = null },
+            onConfirm = {
+                vm.deletePlaylist(playlist.id)
+                pendingDeletePlaylist = null
+            }
+        )
+    }
+
+    pendingUnfavoriteTrack?.let { track ->
+        ConfirmDeleteSheet(
+            title = "Remove from Liked Songs?",
+            message = "\"${track.title}\" will be removed from your Liked Songs.",
+            confirmLabel = "Remove",
+            onDismiss = { pendingUnfavoriteTrack = null },
+            onConfirm = {
+                vm.toggleFavorite(track.id)
+                pendingUnfavoriteTrack = null
+            }
+        )
+    }
+
+    pendingUnfavoriteGroup?.let { group ->
+        ConfirmDeleteSheet(
+            title = "Remove from Liked Songs?",
+            message = "\"${group.name}\" (${UiTextPolicy.songs(group.tracks.size)}) will be removed from your Liked Songs.",
+            confirmLabel = "Remove",
+            onDismiss = { pendingUnfavoriteGroup = null },
+            onConfirm = {
+                vm.toggleFavoriteTracks(group.tracks.map { track -> track.toTrack() })
+                pendingUnfavoriteGroup = null
+            }
+        )
     }
 
     if (showBatchPlaylistPicker) {
@@ -800,6 +868,51 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
 
     playlistTarget?.let { pt ->
         AddToPlaylistDialog(vm = vm, track = pt.toTrack(), onDismiss = { playlistTarget = null })
+    }
+}
+
+@Composable
+private fun ConfirmDeleteSheet(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    OpenfyModalSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmall,
+                color = OpenfyColors.TextPrimary
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = OpenfyColors.TextSecondary
+            )
+            Spacer(Modifier.height(20.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OpenfyTonalPillButton(
+                    text = "Cancel",
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f)
+                )
+                OpenfyPrimaryPillButton(
+                    text = confirmLabel,
+                    containerColor = OpenfyColors.ErrorRed,
+                    contentColor = Color.White,
+                    onClick = onConfirm,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+        }
     }
 }
 
@@ -836,7 +949,7 @@ private fun AddSelectedToPlaylistSheet(
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Add $selectedCount song${if (selectedCount == 1) "" else "s"} to playlist",
+                text = "Add ${UiTextPolicy.songs(selectedCount)} to playlist",
                 style = MaterialTheme.typography.headlineSmall,
                 color = OpenfyColors.TextPrimary
             )
@@ -900,7 +1013,7 @@ private fun AddSelectedToPlaylistSheet(
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(playlist.name, style = MaterialTheme.typography.titleSmall, color = OpenfyColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${playlist.trackCount} songs", style = MaterialTheme.typography.bodySmall, color = OpenfyColors.TextSecondary)
+                                Text(UiTextPolicy.songs(playlist.trackCount), style = MaterialTheme.typography.bodySmall, color = OpenfyColors.TextSecondary)
                             }
                         }
                     }
@@ -1190,7 +1303,7 @@ private fun LibraryCollectionGrid(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "${group.tracks.size} song${if (group.tracks.size == 1) "" else "s"}",
+                        text = UiTextPolicy.songs(group.tracks.size),
                         style = MaterialTheme.typography.bodySmall,
                         color = OpenfyColors.TextSecondary,
                         textAlign = if (artistArtwork) TextAlign.Center else TextAlign.Start
@@ -1227,6 +1340,19 @@ private fun LibraryCollectionSheet(
     }
     val downloadedIndexById = remember(group.tracks) {
         group.tracks.mapIndexed { idx, track -> track.id to idx }.toMap()
+    }
+    val sheetArtist = group.tracks.firstOrNull { it.artist.isNotBlank() }?.artist
+        ?: onlineTracks.firstOrNull { it.displayArtist.isNotBlank() }?.displayArtist
+        ?: ""
+    val sheetDuration = remember(mergedTracks) { mergedTracks.sumOf { it.durationSeconds } }
+    val sheetSubtitle = if (isGenre) {
+        UiTextPolicy.songs(group.tracks.size)
+    } else {
+        HomeUiPolicy.albumSheetSubtitle(
+            artist = sheetArtist,
+            trackCount = mergedTracks.size,
+            totalDurationSeconds = sheetDuration
+        )
     }
 
     OpenfyModalSheet(onDismissRequest = onDismiss) {
@@ -1269,9 +1395,11 @@ private fun LibraryCollectionSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${group.tracks.size} song${if (group.tracks.size == 1) "" else "s"}",
+                        text = sheetSubtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = OpenfyColors.TextSecondary
+                        color = OpenfyColors.TextSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1341,15 +1469,17 @@ private fun LibraryCollectionSheet(
                                     Spacer(Modifier.height(2.dp))
                                     Text(
                                         text = buildList {
-                                            add(onlineTrack.displayArtist)
+                                            add("Not downloaded")
+                                            if (onlineTrack.displayArtist.isNotBlank()) {
+                                                add(onlineTrack.displayArtist)
+                                            }
                                             if (onlineTrack.durationSeconds > 0L) {
                                                 add(formatTime(onlineTrack.durationSeconds * 1000L))
                                             }
-                                            add("Not downloaded")
                                         }.joinToString(" · "),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = OpenfyColors.TextTertiary,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
@@ -1459,11 +1589,12 @@ private fun PlaylistList(
                         text = if (selectionMode && trackIds.isNotEmpty()) {
                             "$selectedCount of ${trackIds.size} selected"
                         } else {
-                            buildString {
-                                append("Playlist · ${playlist.trackCount} song${if (playlist.trackCount == 1) "" else "s"}")
+                            val detail = buildString {
+                                append(UiTextPolicy.songs(playlist.trackCount))
                                 val dur = formatTotalDuration(playlist.totalDurationSeconds)
                                 if (dur.isNotEmpty()) append(" · $dur")
                             }
+                            UiTextPolicy.collectionSubtitle("Playlist", detail)
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = OpenfyColors.TextSecondary,

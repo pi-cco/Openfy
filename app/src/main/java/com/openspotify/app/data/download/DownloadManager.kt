@@ -214,8 +214,12 @@ class DownloadManager(context: Context) {
                 id = enriched.id,
                 title = enriched.displayTitle,
                 artist = enriched.displayArtist,
-                durationSeconds = enriched.durationSeconds,
-                thumbnailUrl = enriched.thumbnailUrl ?: track.thumbnailUrl,
+                durationSeconds = enriched.durationSeconds.takeIf { it > 0L }
+                    ?: existing?.durationSeconds?.takeIf { it > 0L }
+                    ?: 0L,
+                thumbnailUrl = enriched.thumbnailUrl?.takeIf { it.isNotBlank() }
+                    ?: track.thumbnailUrl?.takeIf { it.isNotBlank() }
+                    ?: existing?.thumbnailUrl,
                 localPath = file.absolutePath,
                 album = existing?.album?.takeUnless { it == "Uncategorized" }
                     ?: enriched.album?.takeUnless { it.isNullOrBlank() } ?: "Uncategorized",

@@ -119,6 +119,9 @@ object PlayerController {
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _isPlaying.value = isPlaying
+            if (PlaybackStatusPolicy.shouldClearErrorOnPlaying(isPlaying, _isResolving.value)) {
+                _playbackError.value = null
+            }
             activeController()?.let { syncProgress(it) }
         }
 
@@ -372,23 +375,46 @@ object PlayerController {
             val known = knownById[id]
             val metaTitle = item.mediaMetadata.title?.toString().orEmpty()
             val metaArtist = item.mediaMetadata.artist?.toString().orEmpty()
+            val metaThumbnail = item.mediaMetadata.artworkUri?.let { artwork ->
+                when (artwork.scheme?.lowercase()) {
+                    "http", "https", "content" -> artwork.toString()
+                    "file" -> artwork.path
+                    else -> null
+                }
+            }
+            val metaAlbum = item.mediaMetadata.albumTitle?.toString()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && !it.equals(UNCATEGORIZED, ignoreCase = true) }
+            val metaGenre = item.mediaMetadata.genre?.toString()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && !it.equals(UNCATEGORIZED, ignoreCase = true) }
             if (known != null) {
                 known.copy(
                     title = known.title.ifBlank { metaTitle },
-                    artist = known.artist.ifBlank { metaArtist }
+                    artist = known.artist.ifBlank { metaArtist },
+                    thumbnailUrl = known.thumbnailUrl?.takeIf { it.isNotBlank() } ?: metaThumbnail,
+                    album = known.album?.takeIf {
+                        it.isNotBlank() && !it.equals(UNCATEGORIZED, ignoreCase = true)
+                    } ?: metaAlbum,
+                    genre = known.genre?.takeIf {
+                        it.isNotBlank() && !it.equals(UNCATEGORIZED, ignoreCase = true)
+                    } ?: metaGenre
                 )
             } else {
                 Track(
                     id = id,
                     title = metaTitle,
                     artist = metaArtist,
+                    thumbnailUrl = metaThumbnail,
                     localPath = itemUri?.let { raw ->
                         when {
                             raw.startsWith("file://", ignoreCase = true) -> Uri.parse(raw).path
                             raw.startsWith("/") -> raw
                             else -> null
                         }
-                    }
+                    },
+                    album = metaAlbum,
+                    genre = metaGenre
                 )
             }
         }
@@ -681,19 +707,45 @@ object PlayerController {
         } else {
             Uri.parse(uri)
         }
+        val metadata = MediaMetadata.Builder()
+            .setTitle(track.displayTitle)
+            .setArtist(track.displayArtist)
+        track.album?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals(UNCATEGORIZED, ignoreCase = true) }
+            ?.let { metadata.setAlbumTitle(it) }
+        track.genre?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals(UNCATEGORIZED, ignoreCase = true) }
+            ?.let { metadata.setGenre(it) }
+        artworkUri(track)?.let { metadata.setArtworkUri(it) }
         val builder = MediaItem.Builder()
             .setUri(parsedUri)
             .setMediaId(track.id)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(track.displayTitle)
-                    .setArtist(track.displayArtist)
-                    .build()
-            )
+            .setMediaMetadata(metadata.build())
         PlaybackUrlPolicy.mimeTypeForPlayback(uri, mimeType)?.let { effectiveMime ->
             builder.setMimeType(effectiveMime)
         }
         return builder.build()
+    }
+
+    /**
+     * Resolves lock-screen/notification artwork. Remote thumbnails are preferred;
+     * local artwork (if a track points at a cached image path) is exposed as a
+     * file URI so Media3 can load it in-process for the session and notification.
+     */
+    private fun artworkUri(track: Track): Uri? {
+        val raw = track.thumbnailUrl?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        return when {
+            raw.startsWith("https://", ignoreCase = true) ||
+                raw.startsWith("http://", ignoreCase = true) ||
+                raw.startsWith("content://", ignoreCase = true) -> Uri.parse(raw)
+            raw.startsWith("file://", ignoreCase = true) -> {
+                val path = runCatching { Uri.parse(raw).path }.getOrNull()
+                path?.let(::File)?.takeIf { it.isFile }?.let(Uri::fromFile)
+            }
+            raw.startsWith("/") -> File(raw).takeIf { it.isFile }?.let(Uri::fromFile)
+            else -> null
+        }
     }
 
     fun addToQueue(track: Track, resolvedUri: String? = null, mimeType: String? = null): Boolean {
@@ -1075,7 +1127,10 @@ object PlayerController {
     }
 
     fun seekTo(ms: Long) {
-        activeController()?.seekTo(ms)
+        activeController()?.let { player ->
+            player.seekTo(ms)
+            _playbackError.value = null
+        }
         _positionMs.value = ms
     }
 
@@ -1248,6 +1303,7 @@ object PlayerController {
     }
 
     private const val TAG = "OpenfyPlayer"
+    private const val UNCATEGORIZED = "Uncategorized"
     private const val KEY_REPEAT = "repeat_playlist"
     private const val KEY_RECOMMENDATION_SCOPE = "recommendation_scope"
     private const val KEY_PLAYBACK_SPEED = "playback_speed"

@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,6 +46,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,14 +55,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.openspotify.app.data.download.DownloadFailurePolicy
 import com.openspotify.app.data.download.DownloadQueueManager
+import com.openspotify.app.data.download.DownloadQueuePolicy
 import com.openspotify.app.data.model.DownloadProgressSummary
 import com.openspotify.app.data.model.DownloadState
 
@@ -68,13 +75,10 @@ import com.openspotify.app.data.model.DownloadState
 fun DownloadStatusControl(vm: AppViewModel, modifier: Modifier = Modifier) {
     val queue by vm.downloadQueue.collectAsState()
     val active = remember(queue) {
-        queue.filter {
-            it.state == DownloadState.QUEUED ||
-                it.state == DownloadState.DOWNLOADING ||
-                it.retryPending ||
-                DownloadQueueManager.isRetryPending(it.id)
-        }
+        DownloadQueuePolicy.activeItems(queue) { id -> DownloadQueueManager.isRetryPending(id) }
     }
+    val failures = remember(queue) { DownloadQueuePolicy.failedItems(queue) }
+    val visibleItems = remember(queue) { DownloadQueuePolicy.visibleSheetItems(queue) }
     val summary = remember(queue) { DownloadProgressSummary.from(queue) }
     val animatedSummaryProgress by animateFloatAsState(
         targetValue = summary.progress.coerceIn(0f, 1f),
@@ -83,20 +87,36 @@ fun DownloadStatusControl(vm: AppViewModel, modifier: Modifier = Modifier) {
     )
     var showSheet by remember { mutableStateOf(false) }
 
+    LaunchedEffect(queue.isEmpty()) {
+        if (queue.isEmpty()) showSheet = false
+    }
+    val sheetVisible = DownloadQueuePolicy.shouldShowSheet(queue, showSheet)
+    val bannerVisible = remember(queue, sheetVisible) {
+        DownloadQueuePolicy.shouldShowBanner(
+            queue = queue,
+            sheetOpen = sheetVisible,
+            isRetryPending = { id -> DownloadQueueManager.isRetryPending(id) }
+        )
+    }
+
     AnimatedVisibility(
-        visible = queue.isNotEmpty(),
+        visible = bannerVisible,
         enter = fadeIn(tween(180)) + expandHorizontally(tween(180)),
         exit = fadeOut(tween(150)) + shrinkHorizontally(tween(150))
     ) {
         val isActive = active.isNotEmpty()
+        val hasFailures = failures.isNotEmpty()
         val interactionSource = remember { MutableInteractionSource() }
         Row(
             modifier = modifier
                 .height(38.dp)
                 .clip(CircleShape)
                 .background(
-                    if (isActive) OpenfyColors.PrimaryAccent.copy(alpha = 0.18f)
-                    else OpenfyColors.SubtleGlass
+                    when {
+                        isActive -> OpenfyColors.PrimaryAccent.copy(alpha = 0.18f)
+                        hasFailures -> OpenfyColors.ErrorRed.copy(alpha = 0.16f)
+                        else -> OpenfyColors.SubtleGlass
+                    }
                 )
                 .clickable(
                     interactionSource = interactionSource,
@@ -108,39 +128,57 @@ fun DownloadStatusControl(vm: AppViewModel, modifier: Modifier = Modifier) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
-                if (isActive) {
-                    CircularProgressIndicator(
-                        progress = { animatedSummaryProgress.coerceAtLeast(0.08f) },
-                        modifier = Modifier.size(22.dp),
-                        strokeWidth = 2.2.dp,
-                        strokeCap = StrokeCap.Round,
-                        color = OpenfyColors.BrightHighlight,
-                        trackColor = Color.White.copy(alpha = 0.16f)
-                    )
-                    BouncingDownloadArrow()
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = "Downloads",
-                        tint = OpenfyColors.BrightHighlight,
-                        modifier = Modifier.size(16.dp)
-                    )
+                when {
+                    isActive -> {
+                        CircularProgressIndicator(
+                            progress = { animatedSummaryProgress.coerceAtLeast(0.08f) },
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.2.dp,
+                            strokeCap = StrokeCap.Round,
+                            color = OpenfyColors.BrightHighlight,
+                            trackColor = Color.White.copy(alpha = 0.16f)
+                        )
+                        BouncingDownloadArrow()
+                    }
+                    hasFailures -> {
+                        Icon(
+                            imageVector = Icons.Rounded.Warning,
+                            contentDescription = "Download failed",
+                            tint = OpenfyColors.ErrorRed,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    else -> {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Downloads",
+                            tint = OpenfyColors.BrightHighlight,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
             Spacer(Modifier.width(6.dp))
             Text(
-                text = if (isActive) "${active.size}" else "${summary.completed}",
+                text = when {
+                    isActive -> "${active.size}"
+                    hasFailures -> "${failures.size}"
+                    else -> "${summary.completed}"
+                },
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
-                color = if (isActive) OpenfyColors.BrightHighlight else OpenfyColors.TextPrimary,
+                color = if (isActive || hasFailures) {
+                    if (isActive) OpenfyColors.BrightHighlight else OpenfyColors.ErrorRed
+                } else {
+                    OpenfyColors.TextPrimary
+                },
                 maxLines = 1,
                 softWrap = false
             )
         }
     }
 
-    if (showSheet && queue.isNotEmpty()) {
-        val visibleItems = queue.filterNot { it.state == DownloadState.DONE }
+    if (sheetVisible) {
         val totalSpeed = active.sumOf { it.bytesPerSecond }
         OpenfyModalSheet(onDismissRequest = { showSheet = false }) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
@@ -152,7 +190,7 @@ fun DownloadStatusControl(vm: AppViewModel, modifier: Modifier = Modifier) {
                     Column(Modifier.weight(1f)) {
                         Text(
                             text = if (active.isNotEmpty()) {
-                                "Downloading ${active.size} song${if (active.size == 1) "" else "s"}"
+                                "Downloading ${UiTextPolicy.songs(active.size)}"
                             } else {
                                 "Downloads"
                             },
@@ -222,7 +260,9 @@ fun DownloadStatusControl(vm: AppViewModel, modifier: Modifier = Modifier) {
                                 item.state == DownloadState.QUEUED -> "Queued"
                                 item.state == DownloadState.DOWNLOADING -> "Downloading"
                                 item.state == DownloadState.DONE -> "Completed"
-                                item.state == DownloadState.FAILED -> item.message.ifBlank { "Failed" }
+                                item.state == DownloadState.FAILED -> item.message.ifBlank {
+                                    DownloadFailurePolicy.REASON_GENERIC
+                                }
                                 item.state == DownloadState.CANCELLED -> "Cancelled"
                                 else -> "Queued"
                             }
@@ -275,8 +315,7 @@ fun DownloadStatusControl(vm: AppViewModel, modifier: Modifier = Modifier) {
                                     IconButton(
                                         onClick = {
                                             if (item.state == DownloadState.QUEUED ||
-                                                item.state == DownloadState.DOWNLOADING ||
-                                                retryPending
+                                                item.state == DownloadState.DOWNLOADING
                                             ) {
                                                 vm.cancelDownload(item.id)
                                             } else {
@@ -326,12 +365,10 @@ fun DownloadStatusControl(vm: AppViewModel, modifier: Modifier = Modifier) {
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text(
+                                    ScrollingStatusText(
                                         text = stateLabel,
-                                        style = MaterialTheme.typography.labelMedium,
                                         color = stateColor,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        animateOverflow = item.state == DownloadState.FAILED,
                                         modifier = Modifier.weight(1f)
                                     )
                                     if (pct != null && item.state == DownloadState.DOWNLOADING) {
@@ -385,6 +422,82 @@ fun DownloadStatusControl(vm: AppViewModel, modifier: Modifier = Modifier) {
                 Spacer(Modifier.height(16.dp))
             }
         }
+    }
+}
+
+/**
+ * Static single-line status text for short states, and a horizontally scrolling
+ * marquee for long failure messages so the full reason stays readable without
+ * pushing the retry/dismiss actions out of view.
+ */
+@Composable
+private fun ScrollingStatusText(
+    text: String,
+    color: Color,
+    animateOverflow: Boolean,
+    modifier: Modifier = Modifier
+) {
+    if (!animateOverflow) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = color,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier
+        )
+        return
+    }
+
+    var containerWidthPx by remember { mutableStateOf(0) }
+    var textWidthPx by remember(text) { mutableStateOf(0) }
+    val overflows = containerWidthPx > 0 && textWidthPx > containerWidthPx
+    val transition = rememberInfiniteTransition(label = "dl-status-marquee")
+    val progress = transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 6500, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "dl-status-marquee-progress"
+    )
+
+    Box(
+        modifier = modifier
+            .clipToBounds()
+            .onSizeChanged { containerWidthPx = it.width }
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = color,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Visible,
+            onTextLayout = { layout ->
+                val measuredWidth = layout.size.width
+                if (measuredWidth > 0 && measuredWidth != textWidthPx) {
+                    textWidthPx = measuredWidth
+                }
+            },
+            modifier = Modifier
+                .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                .graphicsLayer {
+                    val p = progress.value
+                    val fraction = when {
+                        p < 0.12f -> 0f
+                        p > 0.88f -> 1f
+                        else -> (p - 0.12f) / 0.76f
+                    }
+                    translationX = if (overflows) {
+                        -((textWidthPx - containerWidthPx).coerceAtLeast(0).toFloat() * fraction)
+                    } else {
+                        0f
+                    }
+                }
+        )
     }
 }
 

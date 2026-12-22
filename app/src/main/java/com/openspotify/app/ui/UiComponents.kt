@@ -156,6 +156,7 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.openspotify.app.R
+import com.openspotify.app.player.PlaybackStatusPolicy
 import com.openspotify.app.player.PlayerController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -660,7 +661,8 @@ fun OpenfyPillChip(
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = fg,
             maxLines = 1,
-            softWrap = false
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -1542,6 +1544,12 @@ fun MiniPlayer(nav: NavController, vm: AppViewModel, modifier: Modifier = Modifi
 
     val track = current ?: return
     val isBusy = buffering || resolving
+    val showPlaybackError = PlaybackStatusPolicy.shouldShowError(
+        error = playbackError,
+        isPlaying = playing,
+        isBuffering = buffering,
+        isResolving = resolving
+    )
     val isFavorite = track.id in favoriteIds
     val isDownloaded = remember(track.id, downloaded) {
         downloaded.any { it.id == track.id && it.localPath.isNotBlank() }
@@ -1670,14 +1678,14 @@ fun MiniPlayer(nav: NavController, vm: AppViewModel, modifier: Modifier = Modifi
                                 }
                                 Text(
                                     text = when {
-                                        !playbackError.isNullOrBlank() -> playbackError!!
+                                        showPlaybackError -> playbackError.orEmpty()
                                         isBusy && !playing -> "Loading…"
                                         else -> visibleTrack.displayArtist
                                     },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (!playbackError.isNullOrBlank()) OpenfyColors.ErrorRed else Color.White.copy(alpha = 0.74f)
+                                    color = if (showPlaybackError) OpenfyColors.ErrorRed else Color.White.copy(alpha = 0.74f)
                                 )
                             }
                         }

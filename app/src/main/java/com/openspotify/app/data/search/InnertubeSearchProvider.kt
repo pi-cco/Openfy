@@ -44,73 +44,116 @@ class InnertubeSearchProvider : SearchProvider {
     private val discographySource = DeezerArtistAlbumSource()
 
     override suspend fun searchItems(query: String, limit: Int): List<SearchItem> = withContext(Dispatchers.IO) {
-        suspend fun raw(label: String, block: suspend () -> List<JSONObject>): List<JSONObject> = try {
-            block()
+        suspend fun category(
+            label: String,
+            block: suspend () -> List<SearchItem>
+        ): SearchResultPolicy.Outcome<SearchItem> = try {
+            SearchResultPolicy.Outcome(items = block())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w("InnertubeSearch", "$label failed: ${e.message}")
-            emptyList()
+            SearchResultPolicy.Outcome<SearchItem>(error = e)
         }
 
-        val (songs, albums, artists, playlists) = coroutineScope {
+        val outcomes = coroutineScope {
             val songsJob = async {
-                raw("songs") { musicItems(query, SONG_FILTER, limit) }
-                    .mapNotNull { parseMusicItem(it, SearchItemKind.SONG) }
+                category("songs") {
+                    musicItems(query, SONG_FILTER, limit)
+                        .mapNotNull { parseMusicItem(it, SearchItemKind.SONG) }
+                }
             }
             val albumsJob = async {
-                raw("albums") { musicItems(query, ALBUM_FILTER, limit) }
-                    .mapNotNull { parseMusicItem(it, SearchItemKind.ALBUM) }
+                category("albums") {
+                    musicItems(query, ALBUM_FILTER, limit)
+                        .mapNotNull { parseMusicItem(it, SearchItemKind.ALBUM) }
+                }
             }
             val artistsJob = async {
-                raw("artists") { webItems(query, ARTIST_FILTER) }
-                    .mapNotNull { parseArtist(it) }
+                category("artists") {
+                    webItems(query, ARTIST_FILTER)
+                        .mapNotNull { parseArtist(it) }
+                }
             }
             val playlistsJob = async {
-                raw("playlists") { webItems(query, PLAYLIST_FILTER) }
-                    .mapNotNull { parsePlaylist(it) }
+                category("playlists") {
+                    webItems(query, PLAYLIST_FILTER)
+                        .mapNotNull { parsePlaylist(it) }
+                }
             }
             listOf(songsJob.await(), albumsJob.await(), artistsJob.await(), playlistsJob.await())
         }
-        Log.d("InnertubeSearch", "counts songs=${songs.size} albums=${albums.size} artists=${artists.size} playlists=${playlists.size}")
-
-        val all = songs + albums + artists + playlists
-        if (all.isNotEmpty()) {
-            all.distinctBy { it.key }.take(limit * 4)
-        } else {
-            try {
-                fallback.searchItems(query, limit)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                emptyList()
-            }
+        val merged = SearchResultPolicy.merge(outcomes, "Search failed")
+        SearchResultPolicy.failureOrNull(merged)?.let { throw it }
+        val mergedItems = SearchResultPolicy.resultsOrNull(merged)
+        if (mergedItems != null) {
+            val results = mergedItems.distinctBy { it.key }.take(limit * 4)
+            Log.d(
+                "InnertubeSearch",
+                "counts songs=${results.count { it.kind == SearchItemKind.SONG }} " +
+                    "albums=${results.count { it.kind == SearchItemKind.ALBUM }} " +
+                    "artists=${results.count { it.kind == SearchItemKind.ARTIST }} " +
+                    "playlists=${results.count { it.kind == SearchItemKind.PLAYLIST }}"
+            )
+            return@withContext results
         }
+        val fallbackOutcome: SearchResultPolicy.Outcome<SearchItem> = try {
+            SearchResultPolicy.Outcome(items = fallback.searchItems(query, limit))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("InnertubeSearch", "fallback search failed: ${e.message}")
+            SearchResultPolicy.Outcome<SearchItem>(error = e)
+        }
+        SearchResultPolicy.unwrap(
+            SearchResultPolicy.resolveWithFallback(
+                primary = SearchResultPolicy.Outcome<SearchItem>(emptyList()),
+                fallback = fallbackOutcome,
+                fallbackMessage = "Search failed"
+            )
+        )
     }
 
-    private suspend fun searchSongsOnly(query: String, limit: Int): List<Track> = withContext(Dispatchers.IO) {
+    private suspend fun searchSongsOnlyOutcome(
+        query: String,
+        limit: Int
+    ): SearchResultPolicy.Outcome<Track> = withContext(Dispatchers.IO) {
         try {
-            musicItems(query, SONG_FILTER, limit)
-                .mapNotNull { parseMusicItem(it, SearchItemKind.SONG)?.track }
+            SearchResultPolicy.Outcome(
+                items = musicItems(query, SONG_FILTER, limit)
+                    .mapNotNull { parseMusicItem(it, SearchItemKind.SONG)?.track }
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w("InnertubeSearch", "songs-only search failed: ${e.message}")
-            emptyList()
+            SearchResultPolicy.Outcome<Track>(error = e)
         }
     }
 
+    private suspend fun fallbackTracksOutcome(
+        query: String,
+        limit: Int
+    ): SearchResultPolicy.Outcome<Track> = try {
+        SearchResultPolicy.Outcome(items = fallback.search(query, limit))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("InnertubeSearch", "fallback songs search failed: ${e.message}")
+        SearchResultPolicy.Outcome<Track>(error = e)
+    }
+
     override suspend fun search(query: String, limit: Int): List<Track> {
-        val songs = searchSongsOnly(query, limit)
-        return songs.ifEmpty {
-            try {
-                fallback.search(query, limit)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                emptyList()
-            }
-        }
+        val primary = searchSongsOnlyOutcome(query, limit)
+        if (primary.items.isNotEmpty()) return primary.items
+        val fallbackOutcome = fallbackTracksOutcome(query, limit)
+        return SearchResultPolicy.unwrap(
+            SearchResultPolicy.resolveWithFallback(
+                primary = primary,
+                fallback = fallbackOutcome,
+                fallbackMessage = "Search failed"
+            )
+        )
     }
 
     override suspend fun collections(query: String, limit: Int): List<SearchCollection> =
@@ -140,11 +183,13 @@ class InnertubeSearchProvider : SearchProvider {
             emptyList()
         }
         val matchingSearchAlbums = ArtistAlbumCatalogPolicy.creditedSearchAlbums(artistName, searchAlbums)
+        var deezerFailure: Exception? = null
         val referenceAlbums = try {
             discographySource.albums(artistName, limit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            deezerFailure = e
             Log.w("InnertubeSearch", "Deezer discography failed for $artistName: ${e.message}")
             emptyList()
         }
@@ -158,13 +203,15 @@ class InnertubeSearchProvider : SearchProvider {
                 sourceUrl = "https://api.deezer.com/album/${reference.id}"
             )
         }
-        if (channelAlbums.isEmpty() && matchingSearchAlbums.isEmpty() && deezerAlbums.isEmpty()) {
-            if (channelFailure != null && searchFailure != null) {
-                throw IllegalStateException("Could not discover albums for $artistName", channelFailure)
-            }
-            if (channelFailure != null) throw channelFailure
-            if (searchFailure != null) throw searchFailure
-        }
+        val merged = SearchResultPolicy.merge(
+            listOf(
+                SearchResultPolicy.Outcome(items = channelAlbums, error = channelFailure),
+                SearchResultPolicy.Outcome(items = matchingSearchAlbums, error = searchFailure),
+                SearchResultPolicy.Outcome(items = deezerAlbums, error = deezerFailure)
+            ),
+            "Could not discover albums for $artistName"
+        )
+        SearchResultPolicy.failureOrNull(merged)?.let { throw it }
         mergeArtistAlbums(
             artistName = artistName,
             channelAlbums = channelAlbums,
@@ -175,13 +222,26 @@ class InnertubeSearchProvider : SearchProvider {
     }
 
     override suspend fun collectionTracks(item: SearchCollection, limit: Int): List<Track> = withContext(Dispatchers.IO) {
+        try {
+            loadCollectionTracks(item, limit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw SearchResultPolicy.meaningfulFailure(
+                listOf(e),
+                "Could not load tracks for ${item.title}"
+            )
+        }
+    }
+
+    private suspend fun loadCollectionTracks(item: SearchCollection, limit: Int): List<Track> {
         val deezerAlbumId = DEEZER_ALBUM_ID.find(item.sourceUrl.orEmpty())?.groupValues?.get(1)?.toLongOrNull()
         if (deezerAlbumId != null) {
             val albumArtist = item.subtitle
             // Return Deezer track metadata immediately (1 request) instead of resolving
             // every track eagerly. Exact title+artist YouTube matching happens right
             // before playback or download via resolve().
-            return@withContext discographySource.tracks(deezerAlbumId, limit).mapIndexed { index, deezerTrack ->
+            return discographySource.tracks(deezerAlbumId, limit).mapIndexed { index, deezerTrack ->
                 val expectedArtist = deezerTrack.artistName.ifBlank { albumArtist }
                 Track(
                     id = "deezer-track:$deezerAlbumId:$index",
@@ -227,7 +287,7 @@ class InnertubeSearchProvider : SearchProvider {
                 }
             }
         }
-        all.distinctBy { videoId(it.url) }.take(limit).map { it.toTrack() }
+        return all.distinctBy { videoId(it.url) }.take(limit).map { it.toTrack() }
     }
 
     override suspend fun resolve(track: Track): Track? = withContext(Dispatchers.IO) {
@@ -237,9 +297,7 @@ class InnertubeSearchProvider : SearchProvider {
             fun matches(result: Track): Boolean =
                 ArtistAlbumCatalogPolicy.sameAlbumTitle(result.title, track.title) &&
                     ArtistAlbumCatalogPolicy.matchesArtistChannel(expectedArtist, result.artist)
-            val matched = searchSongsOnly(query, 12).firstOrNull(::matches)
-                ?: fallback.search(query, 12).firstOrNull(::matches)
-                ?: return@withContext null
+            val matched = resolveFirstMatch(query, 12, ::matches) ?: return@withContext null
             return@withContext matched.copy(
                 album = track.album ?: matched.album,
                 durationSeconds = track.durationSeconds.takeIf { it > 0L } ?: matched.durationSeconds,
@@ -249,10 +307,7 @@ class InnertubeSearchProvider : SearchProvider {
         if (DeferredTrackResolutionPolicy.isImportedTrack(track)) {
             val query = ImportedTrackMatchPolicy.cleanSearchQuery(track)
             if (query.isBlank()) return@withContext null
-            val primaryCandidates = searchSongsOnly(query, 12)
-            val matched = ImportedTrackMatchPolicy.selectBestMatch(track, primaryCandidates)
-                ?: ImportedTrackMatchPolicy.selectBestMatch(track, fallback.search(query, 12))
-                ?: return@withContext null
+            val matched = resolveImportedMatch(track, query) ?: return@withContext null
             return@withContext matched.copy(
                 album = track.album ?: matched.album,
                 durationSeconds = track.durationSeconds.takeIf { it > 0L } ?: matched.durationSeconds,
@@ -260,6 +315,35 @@ class InnertubeSearchProvider : SearchProvider {
             )
         }
         fallback.resolve(track)
+    }
+
+    private suspend fun resolveFirstMatch(query: String, limit: Int, matches: (Track) -> Boolean): Track? {
+        val primary = searchSongsOnlyOutcome(query, limit)
+        primary.items.firstOrNull(matches)?.let { return it }
+        val fallbackOutcome = fallbackTracksOutcome(query, limit)
+        fallbackOutcome.items.firstOrNull(matches)?.let { return it }
+        return SearchResultPolicy.unwrap(
+            SearchResultPolicy.resolveWithFallback(
+                primary = primary,
+                fallback = fallbackOutcome,
+                fallbackMessage = "Could not resolve track"
+            )
+        ).firstOrNull(matches)
+    }
+
+    private suspend fun resolveImportedMatch(track: Track, query: String): Track? {
+        val primary = searchSongsOnlyOutcome(query, 12)
+        ImportedTrackMatchPolicy.selectBestMatch(track, primary.items)?.let { return it }
+        val fallbackOutcome = fallbackTracksOutcome(query, 12)
+        ImportedTrackMatchPolicy.selectBestMatch(track, fallbackOutcome.items)?.let { return it }
+        SearchResultPolicy.unwrap(
+            SearchResultPolicy.resolveWithFallback(
+                primary = primary,
+                fallback = fallbackOutcome,
+                fallbackMessage = "Could not resolve track"
+            )
+        )
+        return null
     }
 
     private suspend fun musicItems(query: String, params: String, limit: Int): List<JSONObject> {
@@ -616,5 +700,115 @@ class InnertubeSearchProvider : SearchProvider {
             if (rel != null) return rel
             return parts.drop(1).firstOrNull { YEAR_REGEX.matches(it) }
         }
+    }
+}
+
+/**
+ * Pure policy deciding how search failures and partial results are surfaced.
+ * Keeps network failures visible instead of silently returning an empty result list.
+ */
+internal object SearchResultPolicy {
+    data class Outcome<out T>(
+        val items: List<T> = emptyList(),
+        val error: Throwable? = null
+    )
+
+    sealed class Resolution<out T> {
+        data class Results<T>(val items: List<T>) : Resolution<T>()
+        object Empty : Resolution<Nothing>()
+        data class Failed(val error: Throwable) : Resolution<Nothing>()
+    }
+
+    fun <T> merge(
+        outcomes: List<Outcome<T>>,
+        fallbackMessage: String = "Search failed. Check your connection and try again."
+    ): Resolution<T> {
+        outcomes.forEach { outcome ->
+            (outcome.error as? CancellationException)?.let { throw it }
+        }
+        val items = outcomes.flatMap { it.items }
+        if (items.isNotEmpty()) return Resolution.Results(items)
+        val failures = outcomes.mapNotNull { it.error }
+        if (failures.isNotEmpty()) {
+            return Resolution.Failed(meaningfulFailure(failures, fallbackMessage))
+        }
+        return Resolution.Empty
+    }
+
+    fun <T> resolveWithFallback(
+        primary: Outcome<T>,
+        fallback: Outcome<T>,
+        fallbackMessage: String = "Search failed. Check your connection and try again."
+    ): Resolution<T> {
+        val primaryError = primary.error
+        val fallbackError = fallback.error
+        (primaryError as? CancellationException)?.let { throw it }
+        (fallbackError as? CancellationException)?.let { throw it }
+        if (primary.items.isNotEmpty()) return Resolution.Results(primary.items)
+        if (primaryError == null) {
+            if (fallbackError != null) {
+                return Resolution.Failed(meaningfulFailure(listOf(fallbackError), fallbackMessage))
+            }
+            return if (fallback.items.isNotEmpty()) Resolution.Results(fallback.items) else Resolution.Empty
+        }
+        if (fallbackError != null) {
+            return Resolution.Failed(
+                meaningfulFailure(listOf(primaryError, fallbackError), fallbackMessage)
+            )
+        }
+        return if (fallback.items.isNotEmpty()) Resolution.Results(fallback.items) else Resolution.Empty
+    }
+
+    fun <T> unwrap(resolution: Resolution<T>): List<T> {
+        failureOrNull(resolution)?.let { throw it }
+        return resultsOrNull(resolution) ?: emptyList()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun <T> resultsOrNull(resolution: Resolution<T>): List<T>? =
+        if (resolution is Resolution.Results<*>) resolution.items as List<T> else null
+
+    fun failureOrNull(resolution: Resolution<*>): Throwable? =
+        (resolution as? Resolution.Failed)?.error
+
+    fun meaningfulFailure(
+        causes: List<Throwable>,
+        fallbackMessage: String = "Search failed. Check your connection and try again."
+    ): Throwable {
+        causes.forEach { cause ->
+            if (cause is CancellationException) throw cause
+        }
+        val networkCause = causes.firstOrNull { isNetworkFailure(it) }
+        if (networkCause != null) {
+            return IOException("No internet connection. Check your connection and try again.", networkCause)
+        }
+        val first = causes.firstOrNull() ?: return IllegalStateException(fallbackMessage)
+        return if (first.message.isNullOrBlank()) IllegalStateException(fallbackMessage, first) else first
+    }
+
+    fun isNetworkFailure(error: Throwable): Boolean {
+        var current: Throwable? = error
+        var depth = 0
+        while (current != null && depth < 8) {
+            val typeName = current::class.java.simpleName
+            val message = current.message.orEmpty().lowercase()
+            if (current is IOException ||
+                typeName.contains("UnknownHost", ignoreCase = true) ||
+                typeName.contains("ConnectException", ignoreCase = true) ||
+                typeName.contains("SocketTimeout", ignoreCase = true) ||
+                typeName.contains("Network", ignoreCase = true) ||
+                message.contains("unable to resolve host") ||
+                message.contains("failed to connect") ||
+                message.contains("network is unreachable") ||
+                message.contains("no internet") ||
+                message.contains("timed out") ||
+                message.contains("timeout")
+            ) {
+                return true
+            }
+            current = current.cause
+            depth++
+        }
+        return false
     }
 }

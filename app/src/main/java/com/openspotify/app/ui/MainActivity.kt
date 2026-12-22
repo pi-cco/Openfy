@@ -32,7 +32,9 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -116,12 +118,22 @@ private fun AppShell() {
     val updateState by vm.updateState.collectAsState()
     val showBottomChrome = route != "player"
     val navBarInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val imeInset = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+    val chromeLift by animateDpAsState(
+        targetValue = HomeUiPolicy.bottomChromeLiftDp(
+            imeBottomDp = imeInset.value,
+            navigationBarBottomDp = navBarInset.value
+        ).dp,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "bottom-chrome-lift"
+    )
     val bottomOverlayPadding by animateDpAsState(
-        targetValue = when {
-            !showBottomChrome -> navBarInset + 16.dp
-            currentTrack != null -> navBarInset + 148.dp
-            else -> navBarInset + 82.dp
-        },
+        targetValue = HomeUiPolicy.bottomOverlayPaddingDp(
+            imeBottomDp = imeInset.value,
+            navigationBarBottomDp = navBarInset.value,
+            showBottomChrome = showBottomChrome,
+            hasCurrentTrack = currentTrack != null
+        ).dp,
         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "bottom-overlay-padding"
     )
@@ -244,6 +256,7 @@ private fun AppShell() {
                                 )
                             )
                         )
+                        .padding(bottom = chromeLift)
                 ) {
                     Spacer(Modifier.height(14.dp))
                     AnimatedVisibility(

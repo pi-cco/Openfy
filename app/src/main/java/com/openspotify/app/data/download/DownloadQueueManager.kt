@@ -19,6 +19,8 @@ import com.openspotify.app.data.model.DownloadNetworkMode
 import com.openspotify.app.data.model.DownloadQueueItem
 import com.openspotify.app.data.model.DownloadState
 import com.openspotify.app.data.model.Track
+import com.openspotify.app.data.network.ConnectivityPolicy
+import com.openspotify.app.data.network.DownloadConnectivityResult
 import com.openspotify.app.ui.MainActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -53,6 +55,7 @@ object DownloadQueueManager {
     private const val KEY_DOWNLOAD_NETWORK_MODE = "download_network_mode"
     private const val AUTO_RETRY_DELAY_MS = 8_000L
     private const val MAX_AUTO_RETRIES = 3
+    private const val FINISHED_RETENTION_MS = 4_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _queue = MutableStateFlow<List<DownloadQueueItem>>(emptyList())
@@ -115,9 +118,7 @@ object DownloadQueueManager {
         retryJobs.containsKey(id) || _queue.value.any { it.id == id && it.retryPending }
 
     private fun isActiveItem(item: DownloadQueueItem): Boolean =
-        item.state == DownloadState.QUEUED ||
-            item.state == DownloadState.DOWNLOADING ||
-            (item.state == DownloadState.FAILED && (item.retryPending || retryJobs.containsKey(item.id)))
+        DownloadQueuePolicy.isActiveItem(item) { id -> isRetryPending(id) }
 
     fun cancel(id: String) {
         cancelled += id
@@ -145,6 +146,24 @@ object DownloadQueueManager {
         cancelled -= id
         retryJobs.remove(id)?.cancel()
         attempts[id] = 1
+        val ctx = appContext
+        if (ctx != null) {
+            val decision = currentDownloadDecision(ctx)
+            if (decision != DownloadConnectivityResult.ALLOWED) {
+                update(
+                    id,
+                    state = DownloadState.FAILED,
+                    message = networkBlockMessage(decision),
+                    bytesDownloaded = 0L,
+                    totalBytes = -1L,
+                    bytesPerSecond = 0L,
+                    retryPending = false
+                )
+                persistPending()
+                refreshNotification()
+                return
+            }
+        }
         update(
             id,
             state = DownloadState.QUEUED,
@@ -161,9 +180,9 @@ object DownloadQueueManager {
 
     /** Removes a finished/failed/cancelled row from the overlay. */
     fun dismiss(id: String) {
-        retryJobs.remove(id)?.cancel()
-        jobs.remove(id)
         cancelled -= id
+        retryJobs.remove(id)?.cancel()
+        jobs.remove(id)?.cancel()
         attempts.remove(id)
         _queue.update { list -> list.filterNot { it.id == id } }
         persistPending()
@@ -213,19 +232,26 @@ object DownloadQueueManager {
     fun resumePendingIfAny(context: Context) {
         init(context)
         serviceTimedOut.set(false)
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_PENDING_DOWNLOADS, null)
+        // Drop stale completed/cancelled rows left from an earlier activity/session.
+        // Failures stay so they remain discoverable until the user dismisses them.
+        _queue.update { list ->
+            list.filterNot { it.state == DownloadState.DONE || it.state == DownloadState.CANCELLED }
+        }
         if (hasActive()) {
+            if (!ensureNetworkAllowsPendingWork(context)) return
             ensureRunning()
             return
         }
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val raw = prefs.getString(KEY_PENDING_DOWNLOADS, null) ?: return
-        val restored = DownloadQueueCodec.decode(raw)
+        val restored = raw?.let(DownloadQueueCodec::decode).orEmpty()
         if (restored.isNotEmpty()) {
             restored.forEach { attempts.putIfAbsent(it.id, 1) }
             val restoredIds = restored.mapTo(HashSet()) { it.id }
             _queue.update { current ->
                 restored + current.filter { it.state != DownloadState.QUEUED && it.id !in restoredIds }
             }
+            if (!ensureNetworkAllowsPendingWork(context)) return
             ensureRunning()
         }
     }
@@ -307,8 +333,24 @@ object DownloadQueueManager {
                     ensureRunning(ctx)
                 } else if (!hasActive()) {
                     (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(NOTIF_ID)
+                    scheduleFinishedPrune()
                 }
             }
+        }
+    }
+
+    private fun scheduleFinishedPrune() {
+        scope.launch {
+            delay(FINISHED_RETENTION_MS)
+            val removeIds = DownloadQueuePolicy.prunableFinishedIds(_queue.value)
+            if (removeIds.isEmpty()) return@launch
+            removeIds.forEach { id ->
+                attempts.remove(id)
+                cancelled.remove(id)
+            }
+            _queue.update { list -> list.filterNot { it.id in removeIds } }
+            persistPending()
+            refreshNotification()
         }
     }
 
@@ -350,7 +392,7 @@ object DownloadQueueManager {
         }
     }
 
-    private fun canDownloadOnCurrentNetwork(context: Context): Boolean {
+    private fun currentDownloadDecision(context: Context): DownloadConnectivityResult {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val mode = runCatching {
             DownloadNetworkMode.valueOf(
@@ -358,20 +400,63 @@ object DownloadQueueManager {
                     ?: DownloadNetworkMode.WIFI_OR_MOBILE.name
             )
         }.getOrDefault(DownloadNetworkMode.WIFI_OR_MOBILE)
-        if (mode == DownloadNetworkMode.WIFI_OR_MOBILE) return true
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val network = cm?.activeNetwork
+        val caps = if (cm != null && network != null) cm.getNetworkCapabilities(network) else null
+        return ConnectivityPolicy.downloadDecision(
+            hasActiveNetwork = network != null,
+            hasInternetCapability = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true,
+            hasValidatedCapability = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true,
+            hasWifiTransport = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true,
+            hasEthernetTransport = caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true,
+            mode = mode
+        )
+    }
+
+    private fun networkBlockMessage(decision: DownloadConnectivityResult): String = when (decision) {
+        DownloadConnectivityResult.OFFLINE -> ConnectivityPolicy.DOWNLOAD_OFFLINE_MESSAGE
+        DownloadConnectivityResult.WIFI_ONLY -> ConnectivityPolicy.DOWNLOAD_WIFI_ONLY_MESSAGE
+        DownloadConnectivityResult.ALLOWED -> ""
+    }
+
+    /**
+     * Fails queued/retry-pending items immediately with friendly copy when the
+     * network cannot run downloads, avoiding repeated auto-retries while offline.
+     */
+    private fun ensureNetworkAllowsPendingWork(context: Context): Boolean {
+        val decision = currentDownloadDecision(context)
+        if (decision == DownloadConnectivityResult.ALLOWED) return true
+        val message = networkBlockMessage(decision)
+        retryJobs.keys.toList().forEach { id -> retryJobs.remove(id)?.cancel() }
+        _queue.update { list ->
+            list.map { item ->
+                if (item.state == DownloadState.QUEUED ||
+                    (item.state == DownloadState.FAILED && item.retryPending)
+                ) {
+                    item.copy(
+                        state = DownloadState.FAILED,
+                        message = message,
+                        bytesPerSecond = 0L,
+                        retryPending = false
+                    )
+                } else {
+                    item
+                }
+            }
+        }
+        persistPending()
+        refreshNotification()
+        return false
     }
 
     private suspend fun downloadOneDirect(context: Context, next: DownloadQueueItem) {
         refreshNotification()
-        if (!canDownloadOnCurrentNetwork(context)) {
+        val decision = currentDownloadDecision(context)
+        if (decision != DownloadConnectivityResult.ALLOWED) {
             update(
                 next.id,
                 state = DownloadState.FAILED,
-                message = "Paused · Wi-Fi only downloads enabled",
+                message = networkBlockMessage(decision),
                 bytesPerSecond = 0L,
                 retryPending = false
             )
@@ -441,13 +526,19 @@ object DownloadQueueManager {
                 )
             } else {
                 val made = attempts[next.id] ?: 1
-                val reason = e.message?.take(80)?.ifBlank { "Download failed" } ?: "Download failed"
-                if (made < MAX_AUTO_RETRIES) {
+                val failure = DownloadFailurePolicy.classify(e)
+                Log.w(TAG, "Download failed for ${next.trackId} (attempt $made/$MAX_AUTO_RETRIES): ${e.message}", e)
+                if (failure.isRetryable && made < MAX_AUTO_RETRIES) {
                     attempts[next.id] = made + 1
                     update(
                         next.id,
                         state = DownloadState.FAILED,
-                        message = "Retrying in ${AUTO_RETRY_DELAY_MS / 1000}s (${made}/${MAX_AUTO_RETRIES}) · $reason",
+                        message = DownloadFailurePolicy.retryingMessage(
+                            attempt = made,
+                            maxAttempts = MAX_AUTO_RETRIES,
+                            secondsUntilRetry = AUTO_RETRY_DELAY_MS / 1000,
+                            reason = failure.reason
+                        ),
                         bytesDownloaded = 0L,
                         totalBytes = -1L,
                         bytesPerSecond = 0L,
@@ -458,7 +549,7 @@ object DownloadQueueManager {
                     update(
                         next.id,
                         state = DownloadState.FAILED,
-                        message = "Failed after $made attempts · $reason",
+                        message = DownloadFailurePolicy.finalFailureMessage(made, failure.reason),
                         bytesPerSecond = 0L,
                         retryPending = false
                     )
@@ -482,9 +573,12 @@ object DownloadQueueManager {
                 }
                 val nextAttempt = attempts[id] ?: 1
                 if (nextAttempt > MAX_AUTO_RETRIES) {
+                    val reason = item.message.substringAfterLast("· ", "").ifBlank {
+                        DownloadFailurePolicy.REASON_GENERIC
+                    }
                     update(
                         id,
-                        message = "Failed after $MAX_AUTO_RETRIES attempts · ${item.message.substringAfterLast("· ").ifBlank { "Download failed" }}",
+                        message = DownloadFailurePolicy.finalFailureMessage(MAX_AUTO_RETRIES, reason),
                         bytesPerSecond = 0L,
                         retryPending = false
                     )

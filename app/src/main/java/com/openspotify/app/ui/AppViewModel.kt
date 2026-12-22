@@ -21,6 +21,7 @@ import com.openspotify.app.data.db.PlaylistEntity
 import com.openspotify.app.data.db.PlaylistSummary
 import com.openspotify.app.data.db.PlaylistTrackEntity
 import com.openspotify.app.data.db.SearchHistoryEntity
+import com.openspotify.app.data.download.DownloadFailurePolicy
 import com.openspotify.app.data.download.DownloadManager
 import com.openspotify.app.data.download.DownloadQueueManager
 import com.openspotify.app.data.download.DownloadStorageKind
@@ -51,6 +52,8 @@ import com.openspotify.app.data.model.SearchCollection
 import com.openspotify.app.data.model.SearchItem
 import com.openspotify.app.data.model.StreamingQuality
 import com.openspotify.app.data.model.Track
+import com.openspotify.app.data.network.ConnectivityPolicy
+import com.openspotify.app.data.network.DownloadConnectivityResult
 import com.openspotify.app.data.search.CollectionTrackMetadataStore
 import com.openspotify.app.data.search.CollectionTrackSnapshot
 import com.openspotify.app.data.search.DeezerGenreCache
@@ -771,13 +774,50 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun canDownloadOnCurrentNetwork(): Boolean {
-        val mode = _downloadNetworkMode.value
-        if (mode == DownloadNetworkMode.WIFI_OR_MOBILE) return true
-        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    private fun hasInternetConnection(): Boolean {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork
+        val caps = if (network != null) cm.getNetworkCapabilities(network) else null
+        return ConnectivityPolicy.hasInternetAccess(
+            hasActiveNetwork = network != null,
+            hasInternetCapability = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true,
+            hasValidatedCapability = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        )
     }
+
+    private fun downloadDecisionOnCurrentNetwork(): DownloadConnectivityResult {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val network = cm?.activeNetwork
+        val caps = if (cm != null && network != null) cm.getNetworkCapabilities(network) else null
+        return ConnectivityPolicy.downloadDecision(
+            hasActiveNetwork = network != null,
+            hasInternetCapability = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true,
+            hasValidatedCapability = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true,
+            hasWifiTransport = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true,
+            hasEthernetTransport = caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true,
+            mode = _downloadNetworkMode.value
+        )
+    }
+
+    /**
+     * Returns true when downloads are allowed now. Otherwise shows a clear
+     * offline vs Wi-Fi-only message and returns false.
+     */
+    private fun ensureDownloadNetworkAllowed(): Boolean {
+        val decision = downloadDecisionOnCurrentNetwork()
+        if (decision == DownloadConnectivityResult.ALLOWED) return true
+        _messageIsError.value = true
+        _message.value = when (decision) {
+            DownloadConnectivityResult.OFFLINE -> ConnectivityPolicy.DOWNLOAD_OFFLINE_MESSAGE
+            DownloadConnectivityResult.WIFI_ONLY -> ConnectivityPolicy.DOWNLOAD_WIFI_ONLY_MESSAGE
+            DownloadConnectivityResult.ALLOWED -> ""
+        }
+        return false
+    }
+
+    fun canDownloadOnCurrentNetwork(): Boolean =
+        downloadDecisionOnCurrentNetwork() == DownloadConnectivityResult.ALLOWED
 
     fun refreshProviders() { }
 
@@ -805,9 +845,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val q = queryOverride.trim()
         if (q.isBlank()) return
         if (_offlineOnly.value) {
+            searchJob?.cancel()
+            searchJob = null
+            _loading.value = false
             _items.value = emptyList()
             _messageIsError.value = true
             _message.value = "Offline only is on. Search online is unavailable."
+            return
+        }
+        if (!hasInternetConnection()) {
+            searchJob?.cancel()
+            searchJob = null
+            _loading.value = false
+            _items.value = emptyList()
+            _messageIsError.value = true
+            _message.value = ConnectivityPolicy.OFFLINE_MESSAGE
             return
         }
         searchJob?.cancel()
@@ -817,12 +869,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _message.value = ""
             try {
                 val now = System.currentTimeMillis()
-                val cached = searchCache[q]?.takeIf { now - it.first < 120_000L }?.second
+                val cached = searchCache[q]
+                    ?.takeIf { now - it.first < 120_000L && it.second.isNotEmpty() }
+                    ?.second
                 val results = cached ?: withContext(Dispatchers.IO) {
                     searchProvider.searchItems(q, 40)
-                }.also {
-                    searchCache[q] = now to it
-                    if (searchCache.size > 40) searchCache.remove(searchCache.keys.first())
+                }.also { fetched ->
+                    if (fetched.isNotEmpty()) {
+                        searchCache[q] = now to fetched
+                        if (searchCache.size > 40) searchCache.remove(searchCache.keys.first())
+                    }
                 }
                 if (_query.value.trim() != q) return@launch
                 _items.value = results
@@ -834,7 +890,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 _messageIsError.value = true
-                _message.value = e.message ?: "Search failed"
+                _message.value = if (!hasInternetConnection()) {
+                    ConnectivityPolicy.OFFLINE_MESSAGE
+                } else {
+                    e.message?.takeIf { it.isNotBlank() } ?: "Search failed"
+                }
             } finally {
                 _loading.value = false
             }
@@ -843,11 +903,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun searchFromHistory(value: String) {
         if (_offlineOnly.value) {
+            _loading.value = false
             _messageIsError.value = true
             _message.value = "Offline only is on. Search online is unavailable."
             return
         }
         _query.value = value
+        if (!hasInternetConnection()) {
+            searchJob?.cancel()
+            searchJob = null
+            _loading.value = false
+            _items.value = emptyList()
+            _messageIsError.value = true
+            _message.value = ConnectivityPolicy.OFFLINE_MESSAGE
+            return
+        }
         search(value)
     }
 
@@ -859,24 +929,41 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun clearHistory() { viewModelScope.launch { withContext(Dispatchers.IO) { historyDao.clear() } } }
 
     private fun enrichItems(items: List<SearchItem>) {
-        if (isDataSaverActive() || _offlineOnly.value) return
+        if (isDataSaverActive() || _offlineOnly.value || items.isEmpty()) return
         viewModelScope.launch {
-            val q = _query.value.trim()
-            if (q.isBlank()) return@launch
-            val top = items.take(5).mapNotNull { it.track }
-            val enriched = withContext(Dispatchers.IO) { top.map { metadata.enrich(it) } }
-            if (_query.value.trim() != q) return@launch
-            val byId = enriched.associateBy { it.id }
-            _items.value = _items.value.map { item ->
-                val track = item.track ?: return@map item
-                val replacement = byId[track.id] ?: return@map item
-                item.copy(
-                    title = replacement.displayTitle,
-                    subtitle = listOf(replacement.displayArtist, replacement.album).filter { !it.isNullOrBlank() && it != "Uncategorized" }.joinToString(" • "),
-                    thumbnailUrl = replacement.thumbnailUrl ?: item.thumbnailUrl,
-                    durationSeconds = if (track.durationSeconds > 0) track.durationSeconds else replacement.durationSeconds,
-                    track = replacement
-                )
+            try {
+                val q = _query.value.trim()
+                if (q.isBlank()) return@launch
+                val top = items.take(5).mapNotNull { it.track }
+                if (top.isEmpty()) return@launch
+                val enriched = withContext(Dispatchers.IO) {
+                    top.mapNotNull { track ->
+                        try {
+                            metadata.enrich(track)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                }
+                if (_query.value.trim() != q) return@launch
+                val byId = enriched.associateBy { it.id }
+                _items.value = _items.value.map { item ->
+                    val track = item.track ?: return@map item
+                    val replacement = byId[track.id] ?: return@map item
+                    item.copy(
+                        title = replacement.displayTitle,
+                        subtitle = listOf(replacement.displayArtist, replacement.album).filter { !it.isNullOrBlank() && it != "Uncategorized" }.joinToString(" • "),
+                        thumbnailUrl = replacement.thumbnailUrl ?: item.thumbnailUrl,
+                        durationSeconds = if (track.durationSeconds > 0) track.durationSeconds else replacement.durationSeconds,
+                        track = replacement
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                android.util.Log.w("OpenfySearch", "Could not enrich search results")
             }
         }
     }
@@ -1401,12 +1488,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
         viewModelScope.launch {
             _artistAlbumCatalogLoading.value = _artistAlbumCatalogLoading.value + key
+            var cached: ArtistAlbumCatalogSnapshot? = null
             try {
-                val cached = withContext(Dispatchers.IO) { artistAlbumCatalogStore.load(artistName) }
-                if (cached != null) {
-                    _artistAlbumCatalogs.value = _artistAlbumCatalogs.value + (key to cached)
+                val loadedCached = withContext(Dispatchers.IO) { artistAlbumCatalogStore.load(artistName) }
+                cached = loadedCached
+                if (loadedCached != null) {
+                    _artistAlbumCatalogs.value = _artistAlbumCatalogs.value + (key to loadedCached)
                 }
                 if (_offlineOnly.value || !artistAlbumCatalogStore.shouldRefresh(cached, System.currentTimeMillis(), forceRefresh)) {
+                    return@launch
+                }
+                if (!hasInternetConnection()) {
+                    // Keep any cached catalog on screen and report the failed refresh non-fatally.
+                    _messageIsError.value = true
+                    _message.value = "Couldn't refresh artist albums. Check your connection."
                     return@launch
                 }
 
@@ -1415,6 +1510,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (albums.isEmpty()) {
                     android.util.Log.w("OpenfyArtistAlbums", "No usable albums found for $artistName; keeping cached catalog")
+                    _messageIsError.value = true
+                    _message.value = "Couldn't refresh artist albums. Check your connection."
                     return@launch
                 }
                 val snapshot = ArtistAlbumCatalogSnapshot(System.currentTimeMillis(), albums)
@@ -1424,6 +1521,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 android.util.Log.w("OpenfyArtistAlbums", "Could not refresh albums for $artistName", e)
+                _messageIsError.value = true
+                _message.value = "Couldn't refresh artist albums. Check your connection."
             } finally {
                 artistAlbumCatalogRequests.remove(key)
                 _artistAlbumCatalogLoading.value = _artistAlbumCatalogLoading.value - key
@@ -2049,11 +2148,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun downloadCollection(collection: SearchCollection) {
         viewModelScope.launch {
-            if (!canDownloadOnCurrentNetwork()) {
-                _messageIsError.value = true
-                _message.value = "Downloads are set to Wi-Fi only."
-                return@launch
-            }
+            if (!ensureDownloadNetworkAllowed()) return@launch
             try {
                 val rawTracks = loadCollectionTracks(collection)
                 val tracks = resolveCollectionPlayableTracks(rawTracks)
@@ -2067,7 +2162,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 _messageIsError.value = true
-                _message.value = e.message ?: "Could not download collection"
+                _message.value = DownloadFailurePolicy.reasonFor(e)
             }
         }
     }
@@ -2081,16 +2176,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun downloadOnlineAlbumTrack(track: Track) {
         viewModelScope.launch {
-            if (!canDownloadOnCurrentNetwork()) {
-                _messageIsError.value = true
-                _message.value = "Downloads are set to Wi-Fi only."
-                return@launch
-            }
+            if (!ensureDownloadNetworkAllowed()) return@launch
             try {
                 val playable = resolveDeferredTrack(track)
                 if (playable == null) {
                     _messageIsError.value = true
-                    _message.value = "Could not find an exact match for \"${track.displayTitle}\"."
+                    _message.value = "Couldn't find a playable version of \"${track.displayTitle}\"."
                     return@launch
                 }
                 downloadTracks("Download", listOf(playable))
@@ -2098,7 +2189,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 _messageIsError.value = true
-                _message.value = e.message ?: "Could not download track"
+                _message.value = DownloadFailurePolicy.reasonFor(e)
             }
         }
     }
@@ -2135,16 +2226,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 if (_offlineOnly.value || isDataSaverActive()) return@launch
+                // Cache-first: if we already populated cached tracks, stay silent; offline
+                // or failed refreshes must never disrupt the downloaded-only view.
+                if (!hasInternetConnection()) return@launch
 
                 if (matchingAlbum == null) {
                     val freshAlbums = withContext(Dispatchers.IO) {
-                        try {
-                            searchProvider.artistAlbums(cleanArtist, 500)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            emptyList()
-                        }
+                        searchProvider.artistAlbums(cleanArtist, 500)
                     }
                     if (freshAlbums.isNotEmpty()) {
                         val snapshot = ArtistAlbumCatalogSnapshot(System.currentTimeMillis(), freshAlbums)
@@ -2162,15 +2250,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     } else {
                         it
                     }
-                } ?: return@launch
+                }
+                if (albumCollection == null) {
+                    if (!_albumCatalogTracks.value.containsKey(key)) {
+                        _messageIsError.value = true
+                        _message.value = "Couldn't load album tracks. Check your connection."
+                    }
+                    return@launch
+                }
                 val tracks = loadCollectionTracks(albumCollection)
                 if (tracks.isNotEmpty()) {
                     _albumCatalogTracks.value = _albumCatalogTracks.value + (key to tracks)
+                } else if (!_albumCatalogTracks.value.containsKey(key)) {
+                    _messageIsError.value = true
+                    _message.value = "Couldn't load album tracks. Check your connection."
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                // Keep downloaded-only view silently if online catalog lookup fails.
+            } catch (e: Exception) {
+                android.util.Log.w(
+                    "OpenfyAlbumCatalog",
+                    "Could not load album tracks for $cleanArtist / $cleanAlbum",
+                    e
+                )
+                if (!_albumCatalogTracks.value.containsKey(key)) {
+                    _messageIsError.value = true
+                    _message.value = "Couldn't load album tracks. Check your connection."
+                }
             } finally {
                 inFlightAlbumCatalogKeys.remove(key)
             }
@@ -2180,6 +2286,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun downloadMissingTracks(tracks: List<Track>, label: String) {
         if (tracks.isEmpty()) return
         viewModelScope.launch {
+            if (!ensureDownloadNetworkAllowed()) return@launch
             val downloadedIds = withContext(Dispatchers.IO) {
                 dao.allOnce()
                     .filter { it.localPath.isNotBlank() && File(it.localPath).exists() }
@@ -2204,11 +2311,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun downloadTracks(label: String, tracks: List<Track>) {
         viewModelScope.launch {
-            if (!canDownloadOnCurrentNetwork()) {
-                _messageIsError.value = true
-                _message.value = "Downloads are set to Wi-Fi only."
-                return@launch
-            }
+            if (!ensureDownloadNetworkAllowed()) return@launch
             val known = withContext(Dispatchers.IO) { dao.allOnce() }
             val existing = DuplicateDownloadPolicy.existingRecords(
                 library = known,
@@ -2234,6 +2337,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _duplicatePrompt.value = null
         if (remember) setDuplicateChoice(choice)
         viewModelScope.launch {
+            if (!ensureDownloadNetworkAllowed()) return@launch
             val known = withContext(Dispatchers.IO) { dao.allOnce() }
             runDownloads(prompt.label, prompt.tracks, choice, known)
         }
@@ -2247,6 +2351,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         duplicateChoice: DuplicateChoice?,
         initial: List<DownloadedTrackEntity>
     ) {
+        if (!ensureDownloadNetworkAllowed()) return
         val existing = DuplicateDownloadPolicy.existingRecords(
             library = initial,
             queue = DownloadQueueManager.queue.value,
@@ -2267,7 +2372,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 .distinctBy { it.lowercase(Locale.ROOT) }
                 .forEach(::loadArtistAlbums)
             _messageIsError.value = false
-            _message.value = "Downloading ${toDownload.size} song${if (toDownload.size == 1) "" else "s"} from $label" +
+            _message.value = "Downloading ${UiTextPolicy.songs(toDownload.size)} from $label" +
                 if (skipped > 0) " ($skipped skipped)" else ""
         } else {
             _messageIsError.value = skipped > 0
