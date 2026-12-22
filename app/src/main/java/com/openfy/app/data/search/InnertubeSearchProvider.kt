@@ -1,7 +1,6 @@
 package com.openfy.app.data.search
 
 import android.util.Log
-import com.openfy.app.BuildConfig
 import com.openfy.app.data.artist.ArtistAlbumCatalogPolicy
 import com.openfy.app.data.artist.DeezerArtistAlbumSource
 import com.openfy.app.data.importer.DeferredTrackResolutionPolicy
@@ -409,8 +408,10 @@ class InnertubeSearchProvider : SearchProvider {
     )
 
     private suspend fun postSearch(body: JSONObject): JSONObject {
+        val clientKey = CatalogClientKeyProvider.key(client)
+        if (clientKey.isBlank()) throw IllegalStateException("Catalog client key unavailable")
         val request = Request.Builder()
-            .url("https://www.youtube.com/youtubei/v1/search?key=${BuildConfig.CATALOG_CLIENT_KEY}&prettyPrint=false")
+            .url("https://www.youtube.com/youtubei/v1/search?key=$clientKey&prettyPrint=false")
             .addHeader("User-Agent", "Mozilla/5.0")
             .addHeader("Content-Type", "application/json")
             .post(body.toString().toRequestBody())

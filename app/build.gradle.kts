@@ -51,10 +51,11 @@ android {
         buildConfigField("String", "GITHUB_REPO", "\"Openfy\"")
         // Optional runtime endpoints/keys. No personal credentials live in the repository;
         // supply overrides via environment variables or the untracked local.properties file.
-        // CATALOG_CLIENT_KEY is the public, non-secret web client key used by catalog APIs.
+        // CATALOG_CLIENT_KEY is an optional override for the public web client key;
+        // when blank, the app reads the key from the public web client at runtime.
         buildConfigField(
             "String", "CATALOG_CLIENT_KEY",
-            "\"${configValue("openfy.catalogClientKey", "OPENFY_CATALOG_CLIENT_KEY", "")}\""
+            "\"${configValue("openfy.catalogClientKey", "OPENFY_CATALOG_CLIENT_KEY")}\""
         )
         buildConfigField(
             "String", "FALLBACK_AUDIO_ENDPOINT",

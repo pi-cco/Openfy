@@ -119,7 +119,7 @@ No private credentials are bundled in this repository. Public/community fallback
 | `OPENFY_CONVERTER_ENDPOINT` | `openfy.converterEndpoint` | Keyed converter endpoint |
 | `OPENFY_CONVERTER_API_KEY` | `openfy.converterApiKey` | API key for the keyed converter (provider disabled when empty) |
 | `OPENFY_SECONDARY_CONVERTER_ENDPOINT` | `openfy.secondaryConverterEndpoint` | Secondary converter base URL |
-| `OPENFY_CATALOG_CLIENT_KEY` | `openfy.catalogClientKey` | Public, non-secret catalog API client key |
+| `OPENFY_CATALOG_CLIENT_KEY` | `openfy.catalogClientKey` | Optional override for the public catalog API client key (read from the public web client when blank) |
 
 The release workflow uses the repository's signing secrets (`OPENFY_KEYSTORE_*`) and never commits a keystore or key file.
 

@@ -1,6 +1,5 @@
 package com.openfy.app.data.search
 
-import com.openfy.app.BuildConfig
 import com.openfy.app.data.artist.ArtistAlbumCatalogPolicy
 import com.openfy.app.data.model.CollectionKind
 import com.openfy.app.data.model.SearchCollection
@@ -322,8 +321,10 @@ class VideoCatalogSearchProvider : SearchProvider {
             .put("browseId", browseId)
         if (params != null) body.put("params", params)
         if (continuation != null) body.put("continuation", continuation)
+        val clientKey = CatalogClientKeyProvider.key(httpClient)
+        if (clientKey.isBlank()) throw IllegalStateException("Video catalog client key unavailable")
         val request = Request.Builder()
-            .url("https://www.youtube.com/youtubei/v1/browse?key=${BuildConfig.CATALOG_CLIENT_KEY}&prettyPrint=false")
+            .url("https://www.youtube.com/youtubei/v1/browse?key=$clientKey&prettyPrint=false")
             .addHeader("User-Agent", "Mozilla/5.0")
             .addHeader("Content-Type", "application/json")
             .post(body.toString().toRequestBody())
