@@ -1,5 +1,6 @@
 package com.openfy.app.data.search
 
+import com.openfy.app.BuildConfig
 import com.openfy.app.data.artist.ArtistAlbumCatalogPolicy
 import com.openfy.app.data.model.CollectionKind
 import com.openfy.app.data.model.SearchCollection
@@ -322,7 +323,7 @@ class VideoCatalogSearchProvider : SearchProvider {
         if (params != null) body.put("params", params)
         if (continuation != null) body.put("continuation", continuation)
         val request = Request.Builder()
-            .url("https://www.youtube.com/youtubei/v1/browse?key=${INNERTUBE_KEY}&prettyPrint=false")
+            .url("https://www.youtube.com/youtubei/v1/browse?key=${BuildConfig.CATALOG_CLIENT_KEY}&prettyPrint=false")
             .addHeader("User-Agent", "Mozilla/5.0")
             .addHeader("Content-Type", "application/json")
             .post(body.toString().toRequestBody())
@@ -390,7 +391,6 @@ class VideoCatalogSearchProvider : SearchProvider {
     private fun Page.key(): String = listOf(url.orEmpty(), id.orEmpty(), ids.orEmpty().joinToString(",")).joinToString("|")
 
     companion object {
-        private const val INNERTUBE_KEY = ""
         private const val MAX_CHANNEL_SEARCH_PAGES = 4
         private const val MAX_COLLECTION_PAGES = 20
 

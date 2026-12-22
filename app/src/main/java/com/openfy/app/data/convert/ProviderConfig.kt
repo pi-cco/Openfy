@@ -1,29 +1,33 @@
 package com.openfy.app.data.convert
 
+import com.openfy.app.BuildConfig
+
 /**
- * Providers tried in order with automatic fallback.
+ * Ordered fallback providers, configured at build time via environment variables or the
+ * untracked local.properties file (see README -> Build & Install). No private API keys are
+ * bundled in the repository; keyed providers are only enabled when a key is supplied.
  *
- * Invidious is a public, undocumented JSON API that returns signed
- * direct audio URLs; it is the reliable path. Cobalt and Vevioz are kept as
- * MP3 converter fallbacks and can break or require verification without notice.
+ * Public/community endpoints can change, rate-limit, or disappear without notice.
  */
 object ProviderConfig {
-    private const val COBALT_API_KEY = ""
-
-    val providers: List<ConvertProvider> = listOf(
-        InvidiousAudioProvider(
-            name = "Invidious",
-            baseUrl = "https://yt.chocolatemoo53.com"
-        ),
-        JsonPostProvider(
-            name = "Cobalt",
-            endpoint = "https://dwnld.nichind.dev/",
-            apiKey = COBALT_API_KEY,
-            authScheme = "Api-Key"
-        ),
-        VeviozJobProvider(
-            name = "Vevioz",
-            baseUrl = "https://api.vevioz.com"
-        )
-    )
+    val providers: List<ConvertProvider> = buildList {
+        BuildConfig.FALLBACK_AUDIO_ENDPOINT.trim().trimEnd('/').takeIf { it.isNotEmpty() }?.let { endpoint ->
+            add(InvidiousAudioProvider(name = "Audio mirror", baseUrl = endpoint))
+        }
+        val converterKey = BuildConfig.CONVERTER_API_KEY.trim()
+        val converterEndpoint = BuildConfig.CONVERTER_ENDPOINT.trim()
+        if (converterKey.isNotEmpty() && converterEndpoint.isNotEmpty()) {
+            add(
+                JsonPostProvider(
+                    name = "Audio converter",
+                    endpoint = converterEndpoint,
+                    apiKey = converterKey,
+                    authScheme = "Api-Key"
+                )
+            )
+        }
+        BuildConfig.SECONDARY_CONVERTER_ENDPOINT.trim().trimEnd('/').takeIf { it.isNotEmpty() }?.let { endpoint ->
+            add(VeviozJobProvider(name = "Fallback converter", baseUrl = endpoint))
+        }
+    }
 }

@@ -13,9 +13,17 @@ val signingProperties = Properties().apply {
     val propsFile = rootProject.file("signing/keystore.properties")
     if (propsFile.exists()) propsFile.inputStream().use { load(it) }
 }
-fun signingValue(propertyKey: String, envKey: String): String? =
+val localProperties = Properties().apply {
+    val propsFile = rootProject.file("local.properties")
+    if (propsFile.exists()) propsFile.inputStream().use { load(it) }
+}
+fun configValue(propertyKey: String, envKey: String, default: String = ""): String =
     System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: localProperties.getProperty(propertyKey)?.takeIf { it.isNotBlank() }
         ?: signingProperties.getProperty(propertyKey)?.takeIf { it.isNotBlank() }
+        ?: default
+fun signingValue(propertyKey: String, envKey: String): String? =
+    configValue(propertyKey, envKey).takeIf { it.isNotBlank() }
 
 val signingStoreFile = signingValue("storeFile", "OPENFY_KEYSTORE_FILE")
 val signingStorePassword = signingValue("storePassword", "OPENFY_KEYSTORE_PASSWORD")
@@ -41,6 +49,29 @@ android {
 
         buildConfigField("String", "GITHUB_OWNER", "\"pi-cco\"")
         buildConfigField("String", "GITHUB_REPO", "\"Openfy\"")
+        // Optional runtime endpoints/keys. No personal credentials live in the repository;
+        // supply overrides via environment variables or the untracked local.properties file.
+        // CATALOG_CLIENT_KEY is the public, non-secret web client key used by catalog APIs.
+        buildConfigField(
+            "String", "CATALOG_CLIENT_KEY",
+            "\"${configValue("openfy.catalogClientKey", "OPENFY_CATALOG_CLIENT_KEY", "")}\""
+        )
+        buildConfigField(
+            "String", "FALLBACK_AUDIO_ENDPOINT",
+            "\"${configValue("openfy.fallbackAudioEndpoint", "OPENFY_FALLBACK_AUDIO_ENDPOINT", "https://yt.chocolatemoo53.com")}\""
+        )
+        buildConfigField(
+            "String", "CONVERTER_ENDPOINT",
+            "\"${configValue("openfy.converterEndpoint", "OPENFY_CONVERTER_ENDPOINT", "https://dwnld.nichind.dev/")}\""
+        )
+        buildConfigField(
+            "String", "CONVERTER_API_KEY",
+            "\"${configValue("openfy.converterApiKey", "OPENFY_CONVERTER_API_KEY")}\""
+        )
+        buildConfigField(
+            "String", "SECONDARY_CONVERTER_ENDPOINT",
+            "\"${configValue("openfy.secondaryConverterEndpoint", "OPENFY_SECONDARY_CONVERTER_ENDPOINT", "https://api.vevioz.com")}\""
+        )
     }
 
     signingConfigs {

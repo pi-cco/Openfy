@@ -1,6 +1,7 @@
 package com.openfy.app.data.search
 
 import android.util.Log
+import com.openfy.app.BuildConfig
 import com.openfy.app.data.artist.ArtistAlbumCatalogPolicy
 import com.openfy.app.data.artist.DeezerArtistAlbumSource
 import com.openfy.app.data.importer.DeferredTrackResolutionPolicy
@@ -409,7 +410,7 @@ class InnertubeSearchProvider : SearchProvider {
 
     private suspend fun postSearch(body: JSONObject): JSONObject {
         val request = Request.Builder()
-            .url("https://www.youtube.com/youtubei/v1/search?key=$INNERTUBE_KEY&prettyPrint=false")
+            .url("https://www.youtube.com/youtubei/v1/search?key=${BuildConfig.CATALOG_CLIENT_KEY}&prettyPrint=false")
             .addHeader("User-Agent", "Mozilla/5.0")
             .addHeader("Content-Type", "application/json")
             .post(body.toString().toRequestBody())
@@ -654,7 +655,6 @@ class InnertubeSearchProvider : SearchProvider {
     companion object {
         private val DEEZER_ALBUM_ID = Regex("""https://api\.deezer\.com/album/(\d+)(?:$|[?#])""")
         private val DURATION_REGEX = Regex("""\b(?:(\d+):)?(\d{1,2}):(\d{2})\b""")
-        private const val INNERTUBE_KEY = ""
         private const val SONG_FILTER = "EgIQAQ%3D%3D"
         private const val ALBUM_FILTER = "EgIQAg%3D%3D"
         private const val ARTIST_FILTER = "EgIQAg%3D%3D"

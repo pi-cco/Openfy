@@ -11,6 +11,7 @@ local.properties
 *.apk
 *.aab
 /signing/
+keystore.properties
 *.jks
 *.keystore
 /app/build/

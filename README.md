@@ -110,6 +110,19 @@ adb devices
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
+### Optional Endpoint & Key Configuration
+No private credentials are bundled in this repository. Public/community fallback endpoints have defaults; you can override them with environment variables or in the untracked `local.properties` file:
+
+| Environment variable | `local.properties` key | Purpose |
+|---|---|---|
+| `OPENFY_FALLBACK_AUDIO_ENDPOINT` | `openfy.fallbackAudioEndpoint` | Audio mirror base URL |
+| `OPENFY_CONVERTER_ENDPOINT` | `openfy.converterEndpoint` | Keyed converter endpoint |
+| `OPENFY_CONVERTER_API_KEY` | `openfy.converterApiKey` | API key for the keyed converter (provider disabled when empty) |
+| `OPENFY_SECONDARY_CONVERTER_ENDPOINT` | `openfy.secondaryConverterEndpoint` | Secondary converter base URL |
+| `OPENFY_CATALOG_CLIENT_KEY` | `openfy.catalogClientKey` | Public, non-secret catalog API client key |
+
+The release workflow uses the repository's signing secrets (`OPENFY_KEYSTORE_*`) and never commits a keystore or key file.
+
 ### Automated Releases (GitHub Actions)
 Pushing a version tag matching `v*` triggers `.github/workflows/release.yml`, which runs all JVM unit tests, builds the APK, uploads it as a workflow artifact, and publishes a GitHub Release with auto-generated release notes:
 
@@ -136,8 +149,13 @@ You can also trigger it manually from **Actions → Release → Run workflow**.
 
 ---
 
+## Privacy & Licensing
+
+- See [PRIVACY.md](PRIVACY.md) for data handling and third-party endpoint details.
+- Openfy is licensed under the [MIT License](LICENSE); bundled fonts and third-party dependencies are attributed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 ## Notes
 
-- This is a personal sideloaded project — no Play Store listing, no telemetry, no accounts.
-- Provider endpoints can be customized in `app/src/main/java/com/openfy/app/data/convert/ProviderConfig.kt`.
+- This is a personal sideloaded project — no Play Store listing, no telemetry, no accounts. It targets Android API 34 and uses direct APK installation for in-app updates.
+- Provider endpoints and keys are configured at build time as described above.
 - See `AGENTS.md` for architecture conventions and validation commands.
