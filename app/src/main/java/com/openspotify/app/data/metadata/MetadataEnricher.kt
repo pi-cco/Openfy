@@ -1,13 +1,19 @@
 package com.openspotify.app.data.metadata
 
 import com.openspotify.app.data.model.Track
+import com.openspotify.app.util.optNullableString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.IOException
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -48,7 +54,7 @@ class MetadataEnricher {
             .ifBlank { track.displayTitle }
         val artwork = safeCall { fromItunes(query, track).artwork }
             ?: safeCall { fromDeezer(query, track).artwork }
-            ?: upscaleYouTube(track.thumbnailUrl)
+            ?: track.thumbnailUrl?.takeIf { it.isNotBlank() }
         if (!artwork.isNullOrBlank()) artworkCache[key] = artwork
         artwork?.takeIf { it.isNotBlank() }
     }
@@ -66,7 +72,7 @@ class MetadataEnricher {
         )
     }
 
-    private fun lookup(track: Track): TrackMetadata {
+    private suspend fun lookup(track: Track): TrackMetadata {
         val key = "${norm(track.displayArtist)}|${norm(track.displayTitle)}"
         cache[key]?.let { return it }
         val query = listOf(track.displayArtist, track.displayTitle)
@@ -81,7 +87,7 @@ class MetadataEnricher {
         return result
     }
 
-    private fun fromItunes(query: String, track: Track): TrackMetadata {
+    private suspend fun fromItunes(query: String, track: Track): TrackMetadata {
         val url = "https://itunes.apple.com/search?term=${encoded(query)}&entity=song&limit=5&country=US"
         val root = JSONObject(get(url))
         val results = root.optJSONArray("results") ?: return TrackMetadata()
@@ -92,8 +98,8 @@ class MetadataEnricher {
             val score = score(
                 sourceTitle = track.displayTitle,
                 sourceArtist = track.displayArtist,
-                candidateTitle = item.optString("trackName"),
-                candidateArtist = item.optString("artistName")
+                candidateTitle = item.optNullableString("trackName").orEmpty(),
+                candidateArtist = item.optNullableString("artistName").orEmpty()
             )
             if (score > bestScore) {
                 best = item
@@ -102,17 +108,17 @@ class MetadataEnricher {
         }
         val item = best ?: return TrackMetadata()
         if (bestScore < 0.3) return TrackMetadata()
-        val artwork = item.optString("artworkUrl100").takeIf { it.isNotBlank() }
+        val artwork = item.optNullableString("artworkUrl100")
             ?.replace("100x100bb", "600x600bb")
         return TrackMetadata(
-            artist = item.optString("artistName").takeIf { it.isNotBlank() },
-            album = item.optString("collectionName").takeIf { it.isNotBlank() },
-            genre = item.optString("primaryGenreName").takeIf { it.isNotBlank() },
+            artist = item.optNullableString("artistName"),
+            album = item.optNullableString("collectionName"),
+            genre = item.optNullableString("primaryGenreName"),
             artwork = artwork
         )
     }
 
-    private fun fromDeezer(query: String, track: Track): TrackMetadata {
+    private suspend fun fromDeezer(query: String, track: Track): TrackMetadata {
         val url = "https://api.deezer.com/search?q=${encoded(query)}&limit=5"
         val root = JSONObject(get(url))
         val data = root.optJSONArray("data") ?: return TrackMetadata()
@@ -123,8 +129,8 @@ class MetadataEnricher {
             val score = score(
                 sourceTitle = track.displayTitle,
                 sourceArtist = track.displayArtist,
-                candidateTitle = item.optString("title"),
-                candidateArtist = item.optJSONObject("artist")?.optString("name").orEmpty()
+                candidateTitle = item.optNullableString("title").orEmpty(),
+                candidateArtist = item.optJSONObject("artist")?.optNullableString("name").orEmpty()
             )
             if (score > bestScore) {
                 best = item
@@ -135,27 +141,38 @@ class MetadataEnricher {
         if (bestScore < 0.3) return TrackMetadata()
         val album = item.optJSONObject("album")
         var genre = album?.optJSONObject("genres")?.optJSONArray("data")
-            ?.optJSONObject(0)?.optString("name")?.takeIf { it.isNotBlank() }
-        val albumId = album?.optString("id")
-        if (genre.isNullOrBlank() && !albumId.isNullOrBlank()) {
+            ?.optJSONObject(0)?.optNullableString("name")
+        val albumId = album?.optNullableString("id")
+        if (genre.isNullOrBlank() && albumId != null) {
             genre = safeCall {
                 val albumRoot = JSONObject(get("https://api.deezer.com/album/$albumId"))
-                albumRoot.optJSONArray("genres")?.optJSONObject(0)?.optString("name")?.takeIf { it.isNotBlank() }
+                albumRoot.optJSONObject("genres")?.optJSONArray("data")
+                    ?.optJSONObject(0)?.optNullableString("name")
             }
         }
         return TrackMetadata(
-            artist = item.optJSONObject("artist")?.optString("name")?.takeIf { it.isNotBlank() },
-            album = album?.optString("title")?.takeIf { it.isNotBlank() },
+            artist = item.optJSONObject("artist")?.optNullableString("name"),
+            album = album?.optNullableString("title"),
             genre = genre,
-            artwork = album?.optString("cover_big")?.takeIf { it.isNotBlank() }
+            artwork = album?.optNullableString("cover_xl")
+                ?: album?.optNullableString("cover_big")
         )
     }
 
-    private fun get(url: String): String {
+    private suspend fun get(url: String): String {
         val request = Request.Builder().url(url).header("User-Agent", "OpenSpotify/1.0").build()
-        return client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IllegalStateException("HTTP ${response.code}")
-            response.body?.string().orEmpty()
+        val call = client.newCall(request)
+        val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
+        return try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) throw IllegalStateException("HTTP ${response.code}")
+                response.body?.string().orEmpty()
+            }
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            throw e
+        } finally {
+            handle?.dispose()
         }
     }
 
@@ -185,19 +202,12 @@ class MetadataEnricher {
         .split(' ')
         .filter { it.length > 1 && it !in STOP_WORDS }
 
-    private fun norm(value: String): String = value.lowercase()
+    private fun norm(value: String): String = value.lowercase(Locale.ROOT)
         .replace(Regex("[^a-z0-9 ]"), " ")
         .replace(Regex("\\s+"), " ")
         .trim()
 
     private fun encoded(value: String): String = URLEncoder.encode(value, "UTF-8")
-
-    private fun upscaleYouTube(url: String?): String? {
-        if (url.isNullOrBlank()) return null
-        val videoId = Regex("(?:v=|/vi/|youtu\\.be/)([A-Za-z0-9_-]{11})").find(url)?.groupValues?.get(1)
-            ?: return url
-        return "https://i.ytimg.com/vi/$videoId/maxresdefault.jpg"
-    }
 
     private fun needsWork(artist: String?, album: String?, genre: String?, artwork: String?): Boolean =
         isPlaceholder(artist) || isPlaceholder(album) || isPlaceholder(genre) || artwork.isNullOrBlank()

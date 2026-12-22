@@ -2,13 +2,19 @@ package com.openspotify.app.data.lyrics
 
 import com.openspotify.app.data.model.LyricLine
 import com.openspotify.app.data.model.Track
+import com.openspotify.app.util.optNullableString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -62,8 +68,8 @@ class LyricsRepository(
 
     suspend fun fetch(track: Track): Result<LyricsData> = withContext(Dispatchers.IO) {
         val key = listOf(
-            track.displayTitle.trim().lowercase(),
-            track.displayArtist.trim().lowercase(),
+            track.displayTitle.trim().lowercase(Locale.ROOT),
+            track.displayArtist.trim().lowercase(Locale.ROOT),
             track.durationSeconds.toString()
         ).joinToString("|")
 
@@ -92,27 +98,38 @@ class LyricsRepository(
 
             val exact = execute(request)
             val json = exact?.let { runCatching { JSONObject(it) }.getOrNull() }
-            val chosen = json?.takeIf { it.optString("syncedLyrics").isNotBlank() || it.optString("plainLyrics").isNotBlank() }
-                ?: search(track)
+            val chosen = json?.takeIf {
+                it.optNullableString("syncedLyrics") != null || it.optNullableString("plainLyrics") != null
+            } ?: search(track)
             val data = chosen?.let(::toLyricsData) ?: LyricsData(emptyList(), false)
             if (data.lines.isNotEmpty()) cache[key] = data else missing += key
             Result.success(data)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             Result.failure(e)
         }
     }
 
-    private fun execute(request: Request): String? {
+    private suspend fun execute(request: Request): String? {
         requestExecutor?.let { return it(request) }
-        return client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) null else response.body?.string()
+        val call = client.newCall(request)
+        val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
+        return try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) null else response.body?.string()
+            }
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            throw e
+        } finally {
+            handle?.dispose()
         }
     }
 
     /** LRCLIB get needs an exact duration match; search recovers near matches. */
-    private fun search(track: Track): JSONObject? {
+    private suspend fun search(track: Track): JSONObject? {
         val url = HttpUrl.Builder()
             .scheme("https")
             .host("lrclib.net")
@@ -132,17 +149,17 @@ class LyricsRepository(
         var bestScore = -1.0
         for (i in 0 until results.length()) {
             val item = results.optJSONObject(i) ?: continue
-            val synced = item.optString("syncedLyrics").orEmpty()
-            val plain = item.optString("plainLyrics").orEmpty()
-            if (synced.isBlank() && plain.isBlank()) continue
+            val synced = item.optNullableString("syncedLyrics")
+            val plain = item.optNullableString("plainLyrics")
+            if (synced == null && plain == null) continue
             val duration = item.optDouble("duration", -1.0)
             val durationScore = if (track.durationSeconds > 0 && duration > 0) {
                 1.0 - minOf(1.0, kotlin.math.abs(duration - track.durationSeconds) / 30.0)
             } else {
                 0.5
             }
-            val score = similarity(track.displayTitle, item.optString("trackName")) +
-                similarity(track.displayArtist, item.optString("artistName")) + durationScore
+            val score = similarity(track.displayTitle, item.optNullableString("trackName").orEmpty()) +
+                similarity(track.displayArtist, item.optNullableString("artistName").orEmpty()) + durationScore
             if (score > bestScore) {
                 bestScore = score
                 best = item
@@ -152,11 +169,18 @@ class LyricsRepository(
     }
 
     private fun toLyricsData(json: JSONObject): LyricsData {
-        val synced = json.optString("syncedLyrics").orEmpty()
-        val plain = json.optString("plainLyrics").orEmpty()
+        val synced = json.optNullableString("syncedLyrics")
+        val plain = json.optNullableString("plainLyrics")
         return when {
-            synced.isNotBlank() -> LyricsData(LrcParser.parseLrc(synced), true)
-            plain.isNotBlank() -> LyricsData(LrcParser.parsePlain(plain), false)
+            synced != null -> {
+                val parsed = LrcParser.parseLrc(synced)
+                when {
+                    parsed.isNotEmpty() -> LyricsData(parsed, true)
+                    plain != null -> LyricsData(LrcParser.parsePlain(plain), false)
+                    else -> LyricsData(emptyList(), false)
+                }
+            }
+            plain != null -> LyricsData(LrcParser.parsePlain(plain), false)
             else -> LyricsData(emptyList(), false)
         }
     }
@@ -172,7 +196,7 @@ class LyricsRepository(
         return overlap / maxOf(1, minOf(wordsA.size, wordsB.size))
     }
 
-    private fun norm(value: String): String = value.lowercase()
+    private fun norm(value: String): String = value.lowercase(Locale.ROOT)
         .replace(Regex("[^a-z0-9 ]"), " ")
         .replace("\\s+".toRegex(), " ")
         .trim()

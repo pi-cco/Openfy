@@ -6,15 +6,18 @@ import com.openspotify.app.data.model.SearchCollection
 import com.openspotify.app.data.model.SearchItem
 import com.openspotify.app.data.model.SearchItemKind
 import com.openspotify.app.data.model.Track
+import com.openspotify.app.util.optNullableString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
@@ -25,13 +28,14 @@ import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class YouTubeSearchProvider : SearchProvider {
     private val httpClient = OkHttpClient.Builder().callTimeout(35, TimeUnit.SECONDS).build()
 
     init {
-        NewPipe.init(NewPipeDownloader())
+        NewPipeDownloader.ensureInitialized()
     }
 
     override suspend fun searchItems(query: String, limit: Int): List<SearchItem> {
@@ -111,7 +115,7 @@ class YouTubeSearchProvider : SearchProvider {
                 is org.schabi.newpipe.extractor.channel.ChannelInfoItem -> {
                     result.add(
                         SearchCollection(
-                            id = item.url.substringAfter("/channel/").substringAfter("/@").substringBefore("/"),
+                            id = extractChannelId(item.url),
                             title = item.name,
                             subtitle = "${item.streamCount} videos",
                             kind = CollectionKind.ARTIST,
@@ -140,11 +144,13 @@ class YouTubeSearchProvider : SearchProvider {
             .toMutableList()
         var searchPage: Page? = searchInfo.nextPage
         val seenSearchPages = mutableSetOf<String>()
-        while (searchPage != null && seenSearchPages.add(searchPage.key())) {
+        var searchPages = 0
+        while (searchPage != null && searchPages < MAX_CHANNEL_SEARCH_PAGES && seenSearchPages.add(searchPage.key())) {
             val page = SearchInfo.getMoreItems(service, handler, searchPage)
             channelCandidates += page.items
                 .filterIsInstance<org.schabi.newpipe.extractor.channel.ChannelInfoItem>()
-            searchPage = page.nextPage
+            searchPage = page.nextPage.takeIf { page.items.isNotEmpty() }
+            searchPages++
         }
 
         val matchingChannels = ArtistAlbumCatalogPolicy.matchingArtistChannels(
@@ -172,10 +178,12 @@ class YouTubeSearchProvider : SearchProvider {
                 albums += tab.relatedItems.orEmpty().filterIsInstance<PlaylistInfoItem>().mapNotNull { it.toArtistAlbum() }
                 var page: Page? = tab.nextPage
                 val seenAlbumPages = mutableSetOf<String>()
-                while (page != null && albums.size < limit && seenAlbumPages.add(page.key())) {
+                var albumPages = 0
+                while (page != null && albums.size < limit && albumPages < MAX_COLLECTION_PAGES && seenAlbumPages.add(page.key())) {
                     val more = ChannelTabInfo.getMoreItems(service, extractor.linkHandler, page)
                     albums += more.items.filterIsInstance<PlaylistInfoItem>().mapNotNull { it.toArtistAlbum() }
-                    page = more.nextPage
+                    page = more.nextPage.takeIf { more.items.isNotEmpty() }
+                    albumPages++
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -195,10 +203,13 @@ class YouTubeSearchProvider : SearchProvider {
                 val info = PlaylistInfo.getInfo(service, url)
                 all.addAll(info.relatedItems.orEmpty().filterIsInstance<StreamInfoItem>())
                 var page: Page? = info.nextPage
-                while (page != null && all.size < limit) {
+                val seenPages = mutableSetOf<String>()
+                var pageCount = 0
+                while (page != null && all.size < limit && pageCount < MAX_COLLECTION_PAGES && seenPages.add(page.key())) {
                     val more = PlaylistInfo.getMoreItems(service, url, page)
                     all.addAll(more.items.filterIsInstance<StreamInfoItem>())
                     page = more.nextPage.takeIf { more.items.isNotEmpty() }
+                    pageCount++
                 }
             }
             CollectionKind.ARTIST -> {
@@ -206,11 +217,14 @@ class YouTubeSearchProvider : SearchProvider {
                 val info = ChannelTabInfo.getInfo(extractor)
                 all.addAll(info.relatedItems.orEmpty().filterIsInstance<StreamInfoItem>())
                 var page: Page? = info.nextPage
+                val seenPages = mutableSetOf<String>()
+                var pageCount = 0
                 val handler = extractor.linkHandler
-                while (page != null && all.size < limit) {
+                while (page != null && all.size < limit && pageCount < MAX_COLLECTION_PAGES && seenPages.add(page.key())) {
                     val more = ChannelTabInfo.getMoreItems(service, handler, page)
                     all.addAll(more.items.filterIsInstance<StreamInfoItem>())
                     page = more.nextPage.takeIf { more.items.isNotEmpty() }
+                    pageCount++
                 }
             }
         }
@@ -248,8 +262,8 @@ class YouTubeSearchProvider : SearchProvider {
             ?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")
             ?.optJSONObject("title")
         val shelfEndpoint = shelfTitle?.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
-        val albumsBrowseId = shelfEndpoint?.optString("browseId")?.takeIf { it.isNotBlank() }
-        val albumsParams = shelfEndpoint?.optString("params")?.takeIf { it.isNotBlank() }
+        val albumsBrowseId = shelfEndpoint?.optNullableString("browseId")
+        val albumsParams = shelfEndpoint?.optNullableString("params")
         val albumsPage = if (albumsBrowseId != null && albumsParams != null) {
             browseResponse(albumsBrowseId, albumsParams)
         } else {
@@ -274,7 +288,7 @@ class YouTubeSearchProvider : SearchProvider {
         }
     }
 
-    private fun browseResponse(
+    private suspend fun browseResponse(
         browseId: String,
         params: String? = null,
         continuation: String? = null
@@ -300,10 +314,19 @@ class YouTubeSearchProvider : SearchProvider {
             .addHeader("Content-Type", "application/json")
             .post(body.toString().toRequestBody())
             .build()
-        return httpClient.newCall(request).execute().use { response ->
-            val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) throw IllegalStateException("YouTube Music browse HTTP ${response.code}")
-            JSONObject(text)
+        val call = httpClient.newCall(request)
+        val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
+        return try {
+            call.execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (!response.isSuccessful) throw IllegalStateException("YouTube Music browse HTTP ${response.code}")
+                JSONObject(text)
+            }
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            throw e
+        } finally {
+            handle?.dispose()
         }
     }
 
@@ -353,7 +376,20 @@ class YouTubeSearchProvider : SearchProvider {
 
     private fun Page.key(): String = listOf(url.orEmpty(), id.orEmpty(), ids.orEmpty().joinToString(",")).joinToString("|")
 
-    private companion object {
-        const val INNERTUBE_KEY = ""
+    companion object {
+        private const val INNERTUBE_KEY = ""
+        private const val MAX_CHANNEL_SEARCH_PAGES = 4
+        private const val MAX_COLLECTION_PAGES = 20
+
+        internal fun extractChannelId(url: String): String {
+            val clean = url.substringBefore("?").substringBefore("#").trimEnd('/')
+            return when {
+                "/channel/" in clean -> clean.substringAfter("/channel/").substringBefore("/")
+                "/@" in clean -> "@" + clean.substringAfter("/@").substringBefore("/")
+                "/c/" in clean -> "c/" + clean.substringAfter("/c/").substringBefore("/")
+                "/user/" in clean -> "user/" + clean.substringAfter("/user/").substringBefore("/")
+                else -> clean.substringAfterLast("/")
+            }
+        }
     }
 }

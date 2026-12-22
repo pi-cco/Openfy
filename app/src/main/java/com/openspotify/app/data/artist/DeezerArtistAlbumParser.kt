@@ -1,5 +1,6 @@
 package com.openspotify.app.data.artist
 
+import com.openspotify.app.util.optNullableString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -24,7 +25,7 @@ internal object DeezerArtistAlbumParser {
         val artists = root.optJSONArray("data") ?: JSONArray()
         for (index in 0 until artists.length()) {
             val artist = artists.optJSONObject(index) ?: continue
-            if (normalize(artist.optString("name")) == expected) {
+            if (normalize(artist.optNullableString("name").orEmpty()) == expected) {
                 return artist.optLong("id").takeIf { it > 0 }
             }
         }
@@ -36,17 +37,16 @@ internal object DeezerArtistAlbumParser {
         return buildList {
             for (index in 0 until entries.length()) {
                 val album = entries.optJSONObject(index) ?: continue
-                if (!album.optString("record_type").equals("album", ignoreCase = true)) continue
+                if (!album.optNullableString("record_type").equals("album", ignoreCase = true)) continue
                 val id = album.optLong("id").takeIf { it > 0 } ?: continue
-                val title = album.optString("title").trim().takeIf { it.isNotBlank() } ?: continue
+                val title = album.optNullableString("title") ?: continue
                 add(
                     DeezerArtistAlbum(
                         id = id,
                         title = title,
-                        thumbnailUrl = album.optString("cover_xl")
-                            .takeIf { it.isNotBlank() }
-                            ?: album.optString("cover_big").takeIf { it.isNotBlank() },
-                        releaseDate = album.optString("release_date")
+                        thumbnailUrl = album.optNullableString("cover_xl")
+                            ?: album.optNullableString("cover_big"),
+                        releaseDate = album.optNullableString("release_date").orEmpty()
                     )
                 )
             }
@@ -58,11 +58,11 @@ internal object DeezerArtistAlbumParser {
         return buildList {
             for (index in 0 until entries.length()) {
                 val track = entries.optJSONObject(index) ?: continue
-                val title = track.optString("title").trim().takeIf { it.isNotBlank() } ?: continue
+                val title = track.optNullableString("title") ?: continue
                 add(
                     DeezerTrack(
                         title = title,
-                        artistName = track.optJSONObject("artist")?.optString("name").orEmpty(),
+                        artistName = track.optJSONObject("artist")?.optNullableString("name").orEmpty(),
                         durationSeconds = track.optInt("duration")
                     )
                 )

@@ -3,15 +3,21 @@ package com.openspotify.app.data.search
 import android.util.Log
 import com.openspotify.app.data.artist.ArtistAlbumCatalogPolicy
 import com.openspotify.app.data.artist.DeezerArtistAlbumSource
+import com.openspotify.app.data.importer.DeferredTrackResolutionPolicy
+import com.openspotify.app.data.importer.ImportedTrackMatchPolicy
 import com.openspotify.app.data.model.CollectionKind
 import com.openspotify.app.data.model.SearchCollection
 import com.openspotify.app.data.model.SearchItem
 import com.openspotify.app.data.model.SearchItemKind
 import com.openspotify.app.data.model.Track
+import com.openspotify.app.util.optNullableString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -24,6 +30,7 @@ import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -158,14 +165,13 @@ class InnertubeSearchProvider : SearchProvider {
             if (channelFailure != null) throw channelFailure
             if (searchFailure != null) throw searchFailure
         }
-        val merged = mutableListOf<SearchCollection>()
-        (deezerAlbums + ArtistAlbumCatalogPolicy.forArtist(artistName, channelAlbums) + matchingSearchAlbums)
-            .forEach { album ->
-                if (merged.none { ArtistAlbumCatalogPolicy.sameAlbumTitle(it.title, album.title) }) {
-                    merged += album
-                }
-            }
-        merged.take(limit)
+        mergeArtistAlbums(
+            artistName = artistName,
+            channelAlbums = channelAlbums,
+            matchingSearchAlbums = matchingSearchAlbums,
+            deezerAlbums = deezerAlbums,
+            limit = limit
+        )
     }
 
     override suspend fun collectionTracks(item: SearchCollection, limit: Int): List<Track> = withContext(Dispatchers.IO) {
@@ -196,10 +202,13 @@ class InnertubeSearchProvider : SearchProvider {
                 val info = PlaylistInfo.getInfo(service, url)
                 all.addAll(info.relatedItems.orEmpty().filterIsInstance<StreamInfoItem>())
                 var page: Page? = info.nextPage
-                while (page != null && all.size < limit) {
+                val seenPages = mutableSetOf<String>()
+                var pages = 0
+                while (page != null && all.size < limit && pages < MAX_COLLECTION_PAGES && seenPages.add(page.key())) {
                     val more = PlaylistInfo.getMoreItems(service, url, page)
                     all.addAll(more.items.filterIsInstance<StreamInfoItem>())
-                    page = more.nextPage.takeIf { more.items.isEmpty().not() }
+                    page = more.nextPage.takeIf { more.items.isNotEmpty() }
+                    pages++
                 }
             }
             CollectionKind.ARTIST -> {
@@ -207,11 +216,14 @@ class InnertubeSearchProvider : SearchProvider {
                 val info = ChannelTabInfo.getInfo(extractor)
                 all.addAll(info.relatedItems.orEmpty().filterIsInstance<StreamInfoItem>())
                 var page: Page? = info.nextPage
+                val seenPages = mutableSetOf<String>()
+                var pages = 0
                 val handler = extractor.linkHandler
-                while (page != null && all.size < limit) {
+                while (page != null && all.size < limit && pages < MAX_COLLECTION_PAGES && seenPages.add(page.key())) {
                     val more = ChannelTabInfo.getMoreItems(service, handler, page)
                     all.addAll(more.items.filterIsInstance<StreamInfoItem>())
                     page = more.nextPage.takeIf { more.items.isNotEmpty() }
+                    pages++
                 }
             }
         }
@@ -234,6 +246,19 @@ class InnertubeSearchProvider : SearchProvider {
                 thumbnailUrl = matched.thumbnailUrl ?: track.thumbnailUrl
             )
         }
+        if (DeferredTrackResolutionPolicy.isImportedTrack(track)) {
+            val query = ImportedTrackMatchPolicy.cleanSearchQuery(track)
+            if (query.isBlank()) return@withContext null
+            val primaryCandidates = searchSongsOnly(query, 12)
+            val matched = ImportedTrackMatchPolicy.selectBestMatch(track, primaryCandidates)
+                ?: ImportedTrackMatchPolicy.selectBestMatch(track, fallback.search(query, 12))
+                ?: return@withContext null
+            return@withContext matched.copy(
+                album = track.album ?: matched.album,
+                durationSeconds = track.durationSeconds.takeIf { it > 0L } ?: matched.durationSeconds,
+                thumbnailUrl = track.thumbnailUrl ?: matched.thumbnailUrl
+            )
+        }
         fallback.resolve(track)
     }
 
@@ -254,7 +279,7 @@ class InnertubeSearchProvider : SearchProvider {
         }
     }
 
-    private fun webItems(query: String, params: String): List<JSONObject> {
+    private suspend fun webItems(query: String, params: String): List<JSONObject> {
         val root = searchResponse(query, "WEB", "2.20240726.00.00", params)
         val sections = root.optJSONObject("contents")
             ?.optJSONObject("twoColumnSearchResultsRenderer")
@@ -272,7 +297,7 @@ class InnertubeSearchProvider : SearchProvider {
         return items
     }
 
-    private fun searchResponse(query: String, clientName: String, clientVersion: String, params: String): JSONObject {
+    private suspend fun searchResponse(query: String, clientName: String, clientVersion: String, params: String): JSONObject {
         val body = JSONObject()
             .put("context", searchContext(clientName, clientVersion))
             .put("query", query)
@@ -280,7 +305,7 @@ class InnertubeSearchProvider : SearchProvider {
         return postSearch(body)
     }
 
-    private fun searchContinuationResponse(
+    private suspend fun searchContinuationResponse(
         continuation: String,
         clientName: String,
         clientVersion: String
@@ -298,17 +323,26 @@ class InnertubeSearchProvider : SearchProvider {
             .put("gl", "US")
     )
 
-    private fun postSearch(body: JSONObject): JSONObject {
+    private suspend fun postSearch(body: JSONObject): JSONObject {
         val request = Request.Builder()
             .url("https://www.youtube.com/youtubei/v1/search?key=$INNERTUBE_KEY&prettyPrint=false")
             .addHeader("User-Agent", "Mozilla/5.0")
             .addHeader("Content-Type", "application/json")
             .post(body.toString().toRequestBody())
             .build()
-        return client.newCall(request).execute().use { response ->
-            val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) throw IllegalStateException("Innertube HTTP ${response.code}")
-            JSONObject(text)
+        val call = client.newCall(request)
+        val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
+        return try {
+            call.execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (!response.isSuccessful) throw IllegalStateException("Innertube HTTP ${response.code}")
+                JSONObject(text)
+            }
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            throw e
+        } finally {
+            handle?.dispose()
         }
     }
 
@@ -324,7 +358,7 @@ class InnertubeSearchProvider : SearchProvider {
             ?.let { lastThumbnail(it) }
 
         if (kind == SearchItemKind.SONG) {
-            val id = item.optJSONObject("playlistItemData")?.optString("videoId").takeUnless { it.isNullOrBlank() }
+            val id = item.optJSONObject("playlistItemData")?.optNullableString("videoId")
                 ?: watchVideoId(item)
                 ?: return null
             val (cleanTitle, parsedArtist) = TrackTitleParser.parse(title)
@@ -350,8 +384,11 @@ class InnertubeSearchProvider : SearchProvider {
             )
         }
 
-        val id = albumPlaylistId(item).takeIf { it.isNotBlank() }
-            ?: item.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("browseId").takeUnless { it.isNullOrBlank() }
+        val browseId = item.optJSONObject("navigationEndpoint")
+            ?.optJSONObject("browseEndpoint")
+            ?.optNullableString("browseId")
+        val id = albumPlaylistId(item).takeIf { it.isNotBlank() && isValidPlaylistId(it) }
+            ?: browseId?.removePrefix("VL")?.takeIf(::isValidPlaylistId)
             ?: return null
         val collection = SearchCollection(
             id = id,
@@ -364,11 +401,11 @@ class InnertubeSearchProvider : SearchProvider {
         return SearchItem(id, kind, title, subtitle, artwork, 0, null, collection)
     }
 
-    private fun parseArtist(item: JSONObject): SearchItem? {
+    internal fun parseArtist(item: JSONObject): SearchItem? {
         val artist = item.optJSONObject("channelRenderer") ?: return null
-        val id = artist.optString("channelId")
-        if (id.isBlank()) return null
-        val title = textOf(artist.optJSONObject("title"))
+        val id = artist.optNullableString("channelId") ?: return null
+        val title = textOf(artist.optJSONObject("title")).trim()
+        if (title.isBlank()) return null
         val subtitle = textOf(artist.optJSONObject("videoCountText"))
         val artwork = ArtistChannelThumbnailParser.thumbnailUrl(artist)
         val collection = SearchCollection(
@@ -384,13 +421,11 @@ class InnertubeSearchProvider : SearchProvider {
 
     private fun parsePlaylist(item: JSONObject): SearchItem? {
         val lockup = item.optJSONObject("lockupViewModel") ?: return null
-        val contentType = lockup.optString("contentType")
+        val contentType = lockup.optNullableString("contentType").orEmpty()
         if (!contentType.contains("PLAYLIST", true)) return null
-        val id = lockup.optString("contentId")
-        if (id.isBlank()) return null
+        val id = lockup.optNullableString("contentId") ?: return null
         val metadata = lockup.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
-        val title = metadata?.optJSONObject("title")?.optString("content").orEmpty()
-        if (title.isBlank()) return null
+        val title = metadata?.optJSONObject("title")?.optNullableString("content") ?: return null
         val subtitle = firstMetadataLine(metadata)
         val artwork = firstLockupThumbnail(lockup)
         val collection = SearchCollection(
@@ -414,8 +449,7 @@ class InnertubeSearchProvider : SearchProvider {
     private fun watchVideoId(item: JSONObject): String? = item
         .optJSONObject("navigationEndpoint")
         ?.optJSONObject("watchEndpoint")
-        ?.optString("videoId")
-        ?.takeIf { it.isNotBlank() }
+        ?.optNullableString("videoId")
         ?: item.optJSONArray("flexColumns")?.let { flex ->
             flex.optJSONObject(0)
                 ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
@@ -424,8 +458,7 @@ class InnertubeSearchProvider : SearchProvider {
                 ?.optJSONObject(0)
                 ?.optJSONObject("navigationEndpoint")
                 ?.optJSONObject("watchEndpoint")
-                ?.optString("videoId")
-                ?.takeIf { it.isNotBlank() }
+                ?.optNullableString("videoId")
         }
 
     private fun albumPlaylistId(item: JSONObject): String {
@@ -435,30 +468,34 @@ class InnertubeSearchProvider : SearchProvider {
             ?.optJSONObject("musicPlayButtonRenderer")
             ?.optJSONObject("playNavigationEndpoint")
             ?.optJSONObject("watchPlaylistEndpoint")
-            ?.optString("playlistId")
-        if (!overlay.isNullOrBlank()) return overlay
+            ?.optNullableString("playlistId")
+        if (overlay != null && isValidPlaylistId(overlay)) return overlay
         val menu = item.optJSONObject("menu")?.optJSONObject("menuRenderer")?.optJSONArray("items") ?: JSONArray()
         for (i in 0 until menu.length()) {
             val endpoint = menu.optJSONObject(i)
                 ?.optJSONObject("menuNavigationItemRenderer")
                 ?.optJSONObject("navigationEndpoint")
                 ?.optJSONObject("watchPlaylistEndpoint")
-                ?.optString("playlistId")
-            if (!endpoint.isNullOrBlank() && !endpoint.startsWith("RD")) return endpoint
+                ?.optNullableString("playlistId")
+            if (endpoint != null && isValidPlaylistId(endpoint)) return endpoint
         }
         return ""
     }
+
+    private fun isValidPlaylistId(id: String): Boolean =
+        id.startsWith("OLAK") || id.startsWith("PL") || id.startsWith("RDCLAK")
 
     private fun artistFromSubtitle(subtitle: String): String {
         val parts = subtitle.split('•').map { it.trim() }.filter { it.isNotBlank() }
         return parts.firstOrNull { !it.equals("Video", true) && !it.equals("Song", true) }.orEmpty()
     }
 
-    private fun parseDuration(subtitle: String): Long {
-        val match = Regex("""(\d+):(\d{2})""").find(subtitle)
-        val minutes = match?.groupValues?.get(1)?.toLongOrNull() ?: return 0
-        val seconds = match.groupValues[2].toLongOrNull() ?: 0
-        return minutes * 60 + seconds
+    internal fun parseDuration(subtitle: String): Long {
+        val match = DURATION_REGEX.find(subtitle) ?: return 0L
+        val hours = match.groupValues[1].toLongOrNull() ?: 0L
+        val minutes = match.groupValues[2].toLongOrNull() ?: return 0L
+        val seconds = match.groupValues[3].toLongOrNull() ?: 0L
+        return hours * 3600L + minutes * 60L + seconds
     }
 
     private fun textOf(node: JSONObject?): String {
@@ -467,30 +504,37 @@ class InnertubeSearchProvider : SearchProvider {
         if (runs != null && runs.length() > 0) {
             return (0 until runs.length()).joinToString("") { runs.optJSONObject(it)?.optString("text").orEmpty() }
         }
-        return node.optString("simpleText")
+        return node.optNullableString("simpleText").orEmpty()
+    }
+
+    private fun normalizeThumbnailUrl(url: String?): String? {
+        val trimmed = url?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) } ?: return null
+        return if (trimmed.startsWith("//")) "https:$trimmed" else trimmed
     }
 
     private fun firstThumbnail(thumbnails: JSONArray?): String? {
         if (thumbnails == null || thumbnails.length() == 0) return null
-        return thumbnails.optJSONObject(0)?.optJSONArray("thumbnails")?.optJSONObject(0)?.optString("url")
-            ?: thumbnails.optJSONObject(0)?.optString("url")?.takeIf { it.isNotBlank() }
+        val raw = thumbnails.optJSONObject(0)?.optJSONArray("thumbnails")?.optJSONObject(0)?.optNullableString("url")
+            ?: thumbnails.optJSONObject(0)?.optNullableString("url")
+        return normalizeThumbnailUrl(raw)
     }
 
     private fun lastThumbnail(thumbnails: JSONArray): String? {
-        val last = thumbnails.optJSONObject(thumbnails.length() - 1)?.optString("url")
-        return last?.takeIf { it.isNotBlank() } ?: firstThumbnail(thumbnails)
+        val last = normalizeThumbnailUrl(thumbnails.optJSONObject(thumbnails.length() - 1)?.optNullableString("url"))
+        return last ?: firstThumbnail(thumbnails)
     }
 
-    private fun firstLockupThumbnail(lockup: JSONObject): String? = lockup
-        .optJSONObject("contentImage")
-        ?.optJSONObject("collectionThumbnailViewModel")
-        ?.optJSONObject("primaryThumbnail")
-        ?.optJSONObject("thumbnailViewModel")
-        ?.optJSONObject("image")
-        ?.optJSONArray("sources")
-        ?.optJSONObject(0)
-        ?.optString("url")
-        ?.takeIf { it.isNotBlank() }
+    private fun firstLockupThumbnail(lockup: JSONObject): String? = normalizeThumbnailUrl(
+        lockup
+            .optJSONObject("contentImage")
+            ?.optJSONObject("collectionThumbnailViewModel")
+            ?.optJSONObject("primaryThumbnail")
+            ?.optJSONObject("thumbnailViewModel")
+            ?.optJSONObject("image")
+            ?.optJSONArray("sources")
+            ?.optJSONObject(0)
+            ?.optNullableString("url")
+    )
 
     private fun firstMetadataLine(metadata: JSONObject?): String {
         val rows = metadata?.optJSONObject("metadata")?.optJSONObject("contentMetadataViewModel")
@@ -498,7 +542,7 @@ class InnertubeSearchProvider : SearchProvider {
         for (i in 0 until rows.length()) {
             val parts = rows.optJSONObject(i)?.optJSONArray("metadataParts") ?: continue
             for (j in 0 until parts.length()) {
-                val text = parts.optJSONObject(j)?.optJSONObject("text")?.optString("content").orEmpty()
+                val text = parts.optJSONObject(j)?.optJSONObject("text")?.optNullableString("content").orEmpty()
                 if (text.isNotBlank() && text !in setOf("Playlist", "Artist", "Album")) return text
             }
         }
@@ -521,19 +565,47 @@ class InnertubeSearchProvider : SearchProvider {
         )
     }
 
+    private fun Page.key(): String = listOf(url.orEmpty(), id.orEmpty(), ids.orEmpty().joinToString(",")).joinToString("|")
+
     companion object {
         private val DEEZER_ALBUM_ID = Regex("""https://api\.deezer\.com/album/(\d+)(?:$|[?#])""")
+        private val DURATION_REGEX = Regex("""\b(?:(\d+):)?(\d{1,2}):(\d{2})\b""")
         private const val INNERTUBE_KEY = ""
         private const val SONG_FILTER = "EgIQAQ%3D%3D"
         private const val ALBUM_FILTER = "EgIQAg%3D%3D"
         private const val ARTIST_FILTER = "EgIQAg%3D%3D"
         private const val PLAYLIST_FILTER = "EgIQAw%3D%3D"
+        private const val MAX_COLLECTION_PAGES = 20
 
         private val RELATIVE_AGE_REGEX = Regex(
             """^(?:streamed\s+)?\d+\s+(?:second|minute|hour|day|week|month|year)s?\s+ago$""",
             RegexOption.IGNORE_CASE
         )
         private val YEAR_REGEX = Regex("""^(19|20)\d{2}$""")
+
+        internal fun mergeArtistAlbums(
+            artistName: String,
+            channelAlbums: List<SearchCollection>,
+            matchingSearchAlbums: List<SearchCollection>,
+            deezerAlbums: List<SearchCollection>,
+            limit: Int
+        ): List<SearchCollection> {
+            val merged = mutableListOf<SearchCollection>()
+            val ordered = ArtistAlbumCatalogPolicy.forArtist(artistName, channelAlbums) +
+                matchingSearchAlbums +
+                deezerAlbums
+            for (album in ordered) {
+                val existingIndex = merged.indexOfFirst {
+                    ArtistAlbumCatalogPolicy.sameAlbumTitle(it.title, album.title)
+                }
+                if (existingIndex < 0) {
+                    merged += album
+                } else if (merged[existingIndex].thumbnailUrl.isNullOrBlank() && !album.thumbnailUrl.isNullOrBlank()) {
+                    merged[existingIndex] = merged[existingIndex].copy(thumbnailUrl = album.thumbnailUrl)
+                }
+            }
+            return merged.take(limit)
+        }
 
         internal fun publishedFromSubtitle(subtitle: String?): String? {
             if (subtitle.isNullOrBlank()) return null

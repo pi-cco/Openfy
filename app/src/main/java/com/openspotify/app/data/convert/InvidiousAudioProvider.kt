@@ -1,11 +1,16 @@
 package com.openspotify.app.data.convert
 
+import com.openspotify.app.util.optNullableString
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -30,13 +35,13 @@ class InvidiousAudioProvider(
         val best = (0 until formats.length())
             .mapNotNull { formats.optJSONObject(it) }
             .filter { format ->
-                format.optString("type", "").startsWith("audio/") &&
-                    format.optString("url", "").startsWith("http")
+                format.optNullableString("type")?.startsWith("audio/") == true &&
+                    format.optNullableString("url")?.startsWith("http") == true
             }
             .maxByOrNull { it.optLong("bitrate") }
             ?: throw ConvertException("$name: no audio stream in response")
 
-        val mime = best.optString("type").substringBefore(';').trim()
+        val mime = best.optNullableString("type").orEmpty().substringBefore(';').trim()
         val extension = when {
             mime.contains("mpeg") -> "mp3"
             mime.contains("mp4") -> "m4a"
@@ -44,7 +49,7 @@ class InvidiousAudioProvider(
             mime.contains("ogg") -> "ogg"
             else -> "m4a"
         }
-        Mp3Result(proxy(best.optString("url")), extension)
+        Mp3Result(proxy(best.optNullableString("url").orEmpty()), extension)
     }
 
     /**
@@ -57,14 +62,14 @@ class InvidiousAudioProvider(
         val candidates = (0 until formats.length())
             .mapNotNull { formats.optJSONObject(it) }
             .filter { format ->
-                format.optString("type", "").startsWith("video/mp4") &&
-                    format.optString("url", "").startsWith("http")
+                format.optNullableString("type")?.startsWith("video/mp4") == true &&
+                    format.optNullableString("url")?.startsWith("http") == true
             }
         if (candidates.isEmpty()) throw ConvertException("$name: no progressive MP4 stream")
         // Prefer the smallest muxed file; audio quality after conversion is set by FFmpeg.
         val best = candidates.minByOrNull { it.optLong("clen", Long.MAX_VALUE) }
             ?: candidates.first()
-        Mp3Result(proxy(best.optString("url")), "mp4")
+        Mp3Result(proxy(best.optNullableString("url").orEmpty()), "mp4")
     }
 
     private fun videoId(sourceUrl: String): String =
@@ -75,7 +80,7 @@ class InvidiousAudioProvider(
             ?: sourceUrl.takeIf { it.length == 11 }
             ?: throw ConvertException("$name: invalid YouTube URL")
 
-    private fun videoFormats(sourceUrl: String, field: String): JSONArray {
+    private suspend fun videoFormats(sourceUrl: String, field: String): JSONArray {
         val id = videoId(sourceUrl)
         val request = Request.Builder()
             .url("${baseUrl.trimEnd('/')}/api/v1/videos/$id")
@@ -83,12 +88,21 @@ class InvidiousAudioProvider(
             .addHeader("User-Agent", "OpenSpotify/1.0")
             .get()
             .build()
-        return client.newCall(request).execute().use { response ->
-            val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) throw ConvertException("$name HTTP ${response.code}: ${text.take(160)}")
-            runCatching { JSONObject(text).optJSONArray(field) }
-                .getOrDefault(JSONArray())
-                ?: JSONArray()
+        val call = client.newCall(request)
+        val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
+        return try {
+            call.execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (!response.isSuccessful) throw ConvertException("$name HTTP ${response.code}: ${text.take(160)}")
+                runCatching { JSONObject(text).optJSONArray(field) }
+                    .getOrDefault(JSONArray())
+                    ?: JSONArray()
+            }
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            throw e
+        } finally {
+            handle?.dispose()
         }
     }
 

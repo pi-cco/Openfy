@@ -32,36 +32,48 @@ object OnDeviceConverter {
             target.absolutePath
         )
         suspendCancellableCoroutine { cont ->
-            val session = FFmpegKit.executeWithArgumentsAsync(command) { completedSession ->
-                if (!cont.isActive) {
-                    target.delete()
-                    return@executeWithArgumentsAsync
+            val session = try {
+                FFmpegKit.executeWithArgumentsAsync(command) { completedSession ->
+                    if (!cont.isActive) {
+                        target.delete()
+                        return@executeWithArgumentsAsync
+                    }
+                    val code = completedSession.returnCode
+                    when {
+                        ReturnCode.isCancel(code) -> {
+                            target.delete()
+                            cont.cancel()
+                        }
+                        !ReturnCode.isSuccess(code) -> {
+                            target.delete()
+                            val log = completedSession.allLogsAsString.orEmpty().takeLast(400)
+                            val trace = completedSession.failStackTrace.orEmpty().takeLast(200)
+                            cont.resumeWithException(
+                                ConvertException("on-device conversion failed: $code ${trace.ifBlank { log }}")
+                            )
+                        }
+                        !target.exists() || target.length() == 0L -> {
+                            target.delete()
+                            cont.resumeWithException(
+                                ConvertException("on-device conversion produced an empty file")
+                            )
+                        }
+                        else -> cont.resume(target)
+                    }
                 }
-                val code = completedSession.returnCode
-                when {
-                    ReturnCode.isCancel(code) -> {
-                        target.delete()
-                        cont.cancel()
-                    }
-                    !ReturnCode.isSuccess(code) -> {
-                        target.delete()
-                        val log = completedSession.allLogsAsString.orEmpty().takeLast(400)
-                        val trace = completedSession.failStackTrace.orEmpty().takeLast(200)
-                        cont.resumeWithException(
-                            ConvertException("on-device conversion failed: $code ${trace.ifBlank { log }}")
-                        )
-                    }
-                    !target.exists() || target.length() == 0L -> {
-                        target.delete()
-                        cont.resumeWithException(
-                            ConvertException("on-device conversion produced an empty file")
-                        )
-                    }
-                    else -> cont.resume(target)
-                }
+            } catch (err: LinkageError) {
+                target.delete()
+                cont.resumeWithException(
+                    ConvertException("On-device FFmpeg unavailable on this device").apply { initCause(err) }
+                )
+                return@suspendCancellableCoroutine
             }
             cont.invokeOnCancellation {
-                FFmpegKit.cancel(session.sessionId)
+                try {
+                    FFmpegKit.cancel(session.sessionId)
+                } catch (_: LinkageError) {
+                    // Native library unavailable; nothing to cancel.
+                }
                 target.delete()
             }
         }

@@ -1,20 +1,43 @@
 package com.openspotify.app.data.convert
 
+import com.openspotify.app.util.optNullableString
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 private val JsonMediaType = "application/json".toMediaType()
 
 private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+private suspend fun <T> OkHttpClient.executeCancellable(
+    request: Request,
+    block: (Response) -> T
+): T {
+    val call = newCall(request)
+    val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
+    return try {
+        call.execute().use(block)
+    } catch (e: IOException) {
+        currentCoroutineContext().ensureActive()
+        throw e
+    } finally {
+        handle?.dispose()
+    }
+}
 
 /** Cobalt-compatible JSON provider (POST /). */
 open class JsonPostProvider(
@@ -47,15 +70,15 @@ open class JsonPostProvider(
 
         val text = execute(request)
         val json = runCatching { JSONObject(text) }.getOrNull()
-        if (json?.optString("status") == "error") {
-            val code = json.optJSONObject("error")?.optString("code").takeUnless { it.isNullOrBlank() } ?: "unknown error"
+        if (json?.optNullableString("status") == "error") {
+            val code = json.optJSONObject("error")?.optNullableString("code") ?: "unknown error"
             throw ConvertException("$name error: $code")
         }
         val url = parseFirstUrl(text) ?: throw ConvertException("$name: no MP3 URL in response (${text.take(160)})")
         Mp3Result(url)
     }
 
-    private fun execute(request: Request): String = client.newCall(request).execute().use { response ->
+    private suspend fun execute(request: Request): String = client.executeCancellable(request) { response ->
         val text = response.body?.string().orEmpty()
         if (!response.isSuccessful) throw ConvertException("$name HTTP ${response.code}: ${text.take(160)}")
         text
@@ -80,7 +103,7 @@ class QueryGetProvider(
         Mp3Result(url)
     }
 
-    private fun execute(request: Request): String = client.newCall(request).execute().use { response ->
+    private suspend fun execute(request: Request): String = client.executeCancellable(request) { response ->
         val text = response.body?.string().orEmpty()
         if (!response.isSuccessful) throw ConvertException("$name HTTP ${response.code}: ${text.take(160)}")
         text
@@ -117,12 +140,10 @@ class VeviozJobProvider(
         val createdData = created.optJSONObject("data") ?: created
 
         val jobId = listOf("job_id", "jobId", "id")
-            .mapNotNull { createdData.optString(it).takeIf { value -> value.isNotBlank() } }
-            .firstOrNull()
+            .firstNotNullOfOrNull { createdData.optNullableString(it) }
             .orEmpty()
         val token = listOf("token", "access_token", "accessToken")
-            .mapNotNull { createdData.optString(it).takeIf { value -> value.isNotBlank() } }
-            .firstOrNull()
+            .firstNotNullOfOrNull { createdData.optNullableString(it) }
             .orEmpty()
         if (jobId.isBlank() || token.isBlank()) {
             throw ConvertException("$name: job response missing id/token (${createdText.take(160)})")
@@ -133,7 +154,9 @@ class VeviozJobProvider(
             val poll = runCatching { JSONObject(pollText) }.getOrNull()
             if (poll != null) {
                 val pollData = poll.optJSONObject("data") ?: poll
-                val status = pollData.optString("status", poll.optString("status")).lowercase()
+                val status = (pollData.optNullableString("status") ?: poll.optNullableString("status"))
+                    .orEmpty()
+                    .lowercase(Locale.ROOT)
                 if (status == "error" || status == "failed") {
                     throw ConvertException("$name job failed: $status")
                 }
@@ -145,13 +168,14 @@ class VeviozJobProvider(
         throw ConvertException("$name: job timed out")
     }
 
-    private fun get(url: String): String = execute(Request.Builder().url(url).addHeader("Accept", "application/json").get().build())
+    private suspend fun get(url: String): String =
+        execute(Request.Builder().url(url).addHeader("Accept", "application/json").get().build())
 
-    private fun post(url: String, body: okhttp3.RequestBody): String = execute(
+    private suspend fun post(url: String, body: okhttp3.RequestBody): String = execute(
         Request.Builder().url(url).addHeader("Accept", "application/json").addHeader("Content-Type", "application/json").post(body).build()
     )
 
-    private fun execute(request: Request): String = client.newCall(request).execute().use { response ->
+    private suspend fun execute(request: Request): String = client.executeCancellable(request) { response ->
         val text = response.body?.string().orEmpty()
         if (!response.isSuccessful) throw ConvertException("$name HTTP ${response.code}: ${text.take(160)}")
         text
@@ -172,7 +196,7 @@ class ScriptRedirectProvider(
             .addHeader("User-Agent", "Mozilla/5.0")
             .get()
             .build()
-        val html = client.newCall(request).execute().use { response ->
+        val html = client.executeCancellable(request) { response ->
             val bodyText = response.body?.string().orEmpty().replace("&amp;", "&")
             if (!response.isSuccessful) throw ConvertException("$name HTTP ${response.code}: ${bodyText.take(160)}")
             bodyText
@@ -214,7 +238,7 @@ class LegacyVeviozButtonProvider(
             .addHeader("User-Agent", "Mozilla/5.0")
             .get()
             .build()
-        val (text, finalUrl) = client.newCall(request).execute().use { response ->
+        val (text, finalUrl) = client.executeCancellable(request) { response ->
             val bodyText = response.body?.string().orEmpty().replace("&amp;", "&")
             val resolvedUrl = response.request.url.toString()
             if (!response.isSuccessful) throw ConvertException("$name HTTP ${response.code}: ${bodyText.take(160)}")
