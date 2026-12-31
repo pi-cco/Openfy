@@ -330,6 +330,10 @@ fun SettingsDialog(vm: AppViewModel) {
                     )
                 }
 
+                SettingsGroup(title = "LIBRARY") {
+                    MetadataRepairSetting(vm)
+                }
+
                 SettingsGroup(title = "IMPORT & MIGRATION") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),

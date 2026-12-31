@@ -36,9 +36,6 @@ interface DownloadedTrackDao {
     @Query("UPDATE downloaded_tracks SET genre = :genre WHERE id = :id")
     suspend fun setGenre(id: String, genre: String)
 
-    @Query("UPDATE downloaded_tracks SET album = :album WHERE id = :id")
-    suspend fun setAlbum(id: String, album: String)
-
     @Query("UPDATE downloaded_tracks SET localPath = :localPath WHERE id = :id")
     suspend fun setLocalPath(id: String, localPath: String)
 

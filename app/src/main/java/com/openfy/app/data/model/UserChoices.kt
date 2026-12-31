@@ -1,6 +1,6 @@
 package com.openfy.app.data.model
 
-/** What to do when a downloaded song has the same title as one already in the library. */
+/** What to do when a download matches an existing song. */
 enum class DuplicateChoice(val label: String) {
     ASK("Ask"),
     REPLACE("Replace existing"),

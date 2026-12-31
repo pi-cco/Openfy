@@ -65,8 +65,8 @@ interface PlaylistDao {
 
     @Query(
         "INSERT OR IGNORE INTO playlist_tracks " +
-            "(playlistId, trackId, title, artist, durationSeconds, thumbnailUrl, sourceUrl, localPath, position) " +
-            "SELECT :playlistId, id, title, artist, durationSeconds, thumbnailUrl, NULL, localPath, :position " +
+            "(playlistId, trackId, title, artist, durationSeconds, thumbnailUrl, sourceUrl, localPath, position, album) " +
+            "SELECT :playlistId, id, title, artist, durationSeconds, thumbnailUrl, NULL, localPath, :position, album " +
             "FROM downloaded_tracks WHERE id = :trackId"
     )
     suspend fun insertTrackFromLibrary(playlistId: String, trackId: String, position: Int)
@@ -154,6 +154,7 @@ interface PlaylistDao {
             if (existingNew != null) {
                 val merged = existingNew.copy(
                     sourceUrl = existingNew.sourceUrl ?: sourceUrl ?: entry.sourceUrl,
+                    album = existingNew.album ?: entry.album,
                     thumbnailUrl = existingNew.thumbnailUrl ?: thumbnailUrl ?: entry.thumbnailUrl,
                     durationSeconds = existingNew.durationSeconds.takeIf { it > 0L }
                         ?: durationSeconds.takeIf { it > 0L }

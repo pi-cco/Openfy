@@ -15,3 +15,9 @@ data class SearchCollection(
     val thumbnailUrl: String? = null,
     val sourceUrl: String? = null
 )
+
+internal fun Track.inCollection(collection: SearchCollection): Track {
+    if (collection.kind != CollectionKind.ALBUM || collection.title.isBlank()) return this
+    if (!album.isNullOrBlank() && !album.equals("Uncategorized", ignoreCase = true)) return this
+    return copy(album = collection.title.trim())
+}

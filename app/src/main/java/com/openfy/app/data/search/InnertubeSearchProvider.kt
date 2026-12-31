@@ -10,6 +10,7 @@ import com.openfy.app.data.model.SearchCollection
 import com.openfy.app.data.model.SearchItem
 import com.openfy.app.data.model.SearchItemKind
 import com.openfy.app.data.model.Track
+import com.openfy.app.data.model.inCollection
 import com.openfy.app.util.optNullableString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -287,7 +288,8 @@ class InnertubeSearchProvider : SearchProvider {
                 }
             }
         }
-        return all.distinctBy { videoId(it.url) }.take(limit).map { it.toTrack() }
+        val tracks = all.distinctBy { videoId(it.url) }.take(limit).map { it.toTrack().inCollection(item) }
+        return SourceCredits.forCollection(tracks)
     }
 
     override suspend fun resolve(track: Track): Track? = withContext(Dispatchers.IO) {
@@ -309,6 +311,9 @@ class InnertubeSearchProvider : SearchProvider {
             if (query.isBlank()) return@withContext null
             val matched = resolveImportedMatch(track, query) ?: return@withContext null
             return@withContext matched.copy(
+                title = track.title.ifBlank { matched.title },
+                artist = track.artist.takeUnless { it.isBlank() || it.equals("Unknown artist", true) }
+                    ?: matched.artist,
                 album = track.album ?: matched.album,
                 durationSeconds = track.durationSeconds.takeIf { it > 0L } ?: matched.durationSeconds,
                 thumbnailUrl = track.thumbnailUrl ?: matched.thumbnailUrl
@@ -334,6 +339,10 @@ class InnertubeSearchProvider : SearchProvider {
     private suspend fun resolveImportedMatch(track: Track, query: String): Track? {
         val primary = searchSongsOnlyOutcome(query, 12)
         ImportedTrackMatchPolicy.selectBestMatch(track, primary.items)?.let { return it }
+        // A single fallback result cannot disambiguate conflicting catalog credits.
+        if (primary.items.isNotEmpty() && (track.artist.isBlank() || track.artist.equals("Unknown artist", true))) {
+            return null
+        }
         val fallbackOutcome = fallbackTracksOutcome(query, 12)
         ImportedTrackMatchPolicy.selectBestMatch(track, fallbackOutcome.items)?.let { return it }
         SearchResultPolicy.unwrap(
@@ -447,12 +456,13 @@ class InnertubeSearchProvider : SearchProvider {
             val id = item.optJSONObject("playlistItemData")?.optNullableString("videoId")
                 ?: watchVideoId(item)
                 ?: return null
-            val (cleanTitle, parsedArtist) = TrackTitleParser.parse(title)
-            val artist = parsedArtist.ifBlank { artistFromSubtitle(subtitle) }
+            val (creditedArtist, album) = InnertubeMusicSearchParser.songCredits(flex)
+            val (cleanTitle, artist) = TrackTitleParser.parse(title, creditedArtist)
             val track = Track(
                 id = id,
                 title = cleanTitle,
                 artist = artist,
+                album = album,
                 durationSeconds = parseDuration(subtitle),
                 thumbnailUrl = artwork ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg",
                 sourceUrl = "https://www.youtube.com/watch?v=$id"
@@ -571,11 +581,6 @@ class InnertubeSearchProvider : SearchProvider {
     private fun isValidPlaylistId(id: String): Boolean =
         id.startsWith("OLAK") || id.startsWith("PL") || id.startsWith("RDCLAK")
 
-    private fun artistFromSubtitle(subtitle: String): String {
-        val parts = subtitle.split('•').map { it.trim() }.filter { it.isNotBlank() }
-        return parts.firstOrNull { !it.equals("Video", true) && !it.equals("Song", true) }.orEmpty()
-    }
-
     internal fun parseDuration(subtitle: String): Long {
         val match = DURATION_REGEX.find(subtitle) ?: return 0L
         val hours = match.groupValues[1].toLongOrNull() ?: 0L
@@ -640,11 +645,11 @@ class InnertubeSearchProvider : SearchProvider {
             .find(url)?.groupValues?.get(1) ?: url
 
     private fun StreamInfoItem.toTrack(): Track {
-        val (title, artist) = TrackTitleParser.parse(name)
+        val (title, artist) = TrackTitleParser.parseVideo(name, uploaderName.orEmpty())
         return Track(
             id = videoId(url),
             title = title,
-            artist = artist.ifBlank { uploaderName.orEmpty() },
+            artist = artist,
             durationSeconds = duration,
             thumbnailUrl = thumbnails.firstOrNull()?.url,
             sourceUrl = url

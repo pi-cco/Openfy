@@ -87,6 +87,7 @@ import com.openfy.app.R
 import com.openfy.app.data.artist.AlbumSheetTrack
 import com.openfy.app.data.artist.AlbumTrackMergePolicy
 import com.openfy.app.data.artist.ArtistAlbumCatalogPolicy
+import com.openfy.app.data.library.LibraryGroupingPolicy
 import com.openfy.app.data.db.DownloadedTrackEntity
 import com.openfy.app.data.model.DownloadState
 import com.openfy.app.data.model.SearchCollection
@@ -163,14 +164,13 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
         HomeFeedPolicy.topPlayed(tracks, limit = 10)
     }
     val albums = remember(tracks) {
-        val allAlbums = tracks.groupBy { it.album.trim().ifBlank { "Uncategorized" }.lowercase(Locale.ROOT) }
-            .values
-            .map { items ->
-                val name = items.firstOrNull { it.album.isNotBlank() }?.album?.trim() ?: "Uncategorized"
+        val allAlbums = tracks.groupBy(LibraryGroupingPolicy::albumKey)
+            .map { (key, items) ->
+                val artist = LibraryGroupingPolicy.albumArtist(items.first())
                 HomeCard(
-                    key = "album:${name.lowercase(Locale.ROOT)}",
-                    title = name,
-                    subtitle = UiTextPolicy.collectionSubtitle("Album", UiTextPolicy.songs(items.size)),
+                    key = "album:$key",
+                    title = LibraryGroupingPolicy.albumName(items.first().album),
+                    subtitle = UiTextPolicy.collectionSubtitle("Album", artist.ifBlank { UiTextPolicy.songs(items.size) }),
                     artwork = items.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
                     kind = HomeKind.ALBUM,
                     tracks = items
@@ -180,10 +180,10 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
         HomeFeedPolicy.filterNamed(allAlbums) { it.title }
     }
     val artists = remember(tracks) {
-        val allArtists = tracks.groupBy { it.artist.trim().ifBlank { "Unknown artist" }.lowercase(Locale.ROOT) }
+        val allArtists = tracks.groupBy { LibraryGroupingPolicy.artistKey(it.artist) }
             .values
             .map { items ->
-                val name = items.firstOrNull { it.artist.isNotBlank() }?.artist?.trim() ?: "Unknown artist"
+                val name = LibraryGroupingPolicy.artistName(items.first().artist)
                 HomeCard(
                     key = "artist:${name.lowercase(Locale.ROOT)}",
                     title = name,
@@ -200,13 +200,14 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
         val seen = mutableSetOf<String>()
         val result = mutableListOf<HomeCard>()
         for (track in recentTracks) {
-            val albumName = track.album.takeIf { it.isNotBlank() } ?: "Uncategorized"
-            val albumCard = albums.firstOrNull { it.title == albumName }
+            val albumKey = "album:${LibraryGroupingPolicy.albumKey(track)}"
+            val albumCard = albums.firstOrNull { it.key == albumKey }
             if (albumCard != null && seen.add(albumCard.key)) {
                 result += albumCard
                 if (result.size >= 10) break
             }
-            val artistCard = artists.firstOrNull { it.title.equals(track.artist, ignoreCase = true) }
+            val artistKey = "artist:${LibraryGroupingPolicy.artistKey(track.artist)}"
+            val artistCard = artists.firstOrNull { it.key == artistKey }
             if (artistCard != null && seen.add(artistCard.key)) {
                 result += artistCard
                 if (result.size >= 10) break
@@ -534,8 +535,9 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
         }
     }
 
-    openCard?.let { selectedHomeCard ->
-        HomeCardSheet(card = selectedHomeCard, vm = vm, onDismiss = { openCard = null })
+    openCard?.let { selected ->
+        val latest = if (selected.kind == HomeKind.ALBUM) albums.firstOrNull { it.key == selected.key } else selected
+        if (latest != null) HomeCardSheet(card = latest, vm = vm, onDismiss = { openCard = null })
     }
 }
 
@@ -1023,7 +1025,7 @@ private fun HomeCardSheet(card: HomeCard, vm: AppViewModel, onDismiss: () -> Uni
     val albumCatalogTracks by vm.albumCatalogTracks.collectAsState()
     val accent = rememberArtworkAccentColor(card.artwork, fallback = OpenfyColors.PrimaryAccent)
     val isAlbum = card.kind == HomeKind.ALBUM
-    val albumArtist = remember(tracks) { tracks.firstOrNull()?.artist.orEmpty() }
+    val albumArtist = remember(tracks) { tracks.firstOrNull()?.let(LibraryGroupingPolicy::albumArtist).orEmpty() }
     LaunchedEffect(isAlbum, albumArtist, card.title) {
         if (isAlbum && albumArtist.isNotBlank()) {
             vm.loadAlbumCatalogTracks(albumArtist, card.title, card.artwork)
@@ -1038,15 +1040,12 @@ private fun HomeCardSheet(card: HomeCard, vm: AppViewModel, onDismiss: () -> Uni
         if (isAlbum) AlbumTrackMergePolicy.merge(tracks, onlineTracks)
         else tracks.map { AlbumSheetTrack.Downloaded(it) }
     }
-    val primaryArtist = albumArtist.ifBlank {
-        mergedTracks.firstOrNull { it.artist.isNotBlank() }?.artist.orEmpty()
-    }
     val totalDurationSeconds = remember(mergedTracks) {
         mergedTracks.sumOf { it.durationSeconds }
     }
     val sheetSubtitle = if (isAlbum) {
         HomeUiPolicy.albumSheetSubtitle(
-            artist = primaryArtist,
+            artist = albumArtist,
             trackCount = mergedTracks.size,
             totalDurationSeconds = totalDurationSeconds
         )
@@ -1057,9 +1056,7 @@ private fun HomeCardSheet(card: HomeCard, vm: AppViewModel, onDismiss: () -> Uni
         )
     }
     val queueableTracks = remember(mergedTracks) {
-        AlbumTrackMergePolicy.queueableTracks(
-            mergedTracks.filterIsInstance<AlbumSheetTrack.Downloaded>().map { it.entity }
-        )
+        AlbumTrackMergePolicy.downloadedQueue(mergedTracks)
     }
     var optionsOnlineTrack by remember { mutableStateOf<Track?>(null) }
 
@@ -1328,7 +1325,8 @@ private fun HomeCardSheet(card: HomeCard, vm: AppViewModel, onDismiss: () -> Uni
 // ---------------------------------------------------------------------------
 
 @Composable
-fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
+fun ArtistScreen(vm: AppViewModel, nav: NavController, artistCredit: String) {
+    val artistName = LibraryGroupingPolicy.artistName(artistCredit)
     val context = LocalContext.current
     val tracks by vm.library.collectAsState(initial = emptyList())
     val artistArtworks by vm.artistArtworks.collectAsState()
@@ -1343,10 +1341,10 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
     val globalShuffle by PlayerController.globalShuffle.collectAsState()
     val bottomPadding = LocalBottomOverlayPadding.current
 
-    val artistTracks = remember(tracks, artistName) {
-        tracks.filter { it.artist.equals(artistName, ignoreCase = true) }
+    val artistKey = LibraryGroupingPolicy.artistKey(artistName)
+    val artistTracks = remember(tracks, artistKey) {
+        tracks.filter { LibraryGroupingPolicy.artistKey(it.artist) == artistKey }
     }
-    val artistKey = artistName.trim().lowercase(Locale.ROOT)
     val heroImageUrl = artistArtworks[artistKey]
     val catalog = artistAlbumCatalogs[artistKey]
     var showAllOnlineAlbums by remember(artistKey) { mutableStateOf(false) }
@@ -1357,8 +1355,8 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
     }
     val albums = remember(artistTracks) {
         artistTracks
-            .groupBy { it.album.takeIf { name -> name.isNotBlank() } ?: "Uncategorized" }
-            .toList()
+            .groupBy(LibraryGroupingPolicy::albumKey)
+            .values.map { LibraryGroupingPolicy.albumName(it.first().album) to it }
             .sortedBy { (name, _) -> name.lowercase() }
     }
     val allNotDownloadedAlbums = remember(catalog, albums) {
@@ -1384,7 +1382,7 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
             )
         }
     }
-    var openAlbum by remember { mutableStateOf<HomeCard?>(null) }
+    var openAlbumKey by remember(artistKey) { mutableStateOf<String?>(null) }
     var selectedOnlineAlbum by remember { mutableStateOf<SearchCollection?>(null) }
 
     LaunchedEffect(artistName) {
@@ -1538,7 +1536,7 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
                         cards = albumCards,
                         keyPrefix = "artist-lib",
                         vm = vm,
-                        onOpen = { openAlbum = it },
+                        onOpen = { openAlbumKey = it.key },
                         onPlay = { vm.playArtistAlbum(artistName, it.title, shuffle) }
                     )
                 }
@@ -1708,8 +1706,8 @@ fun ArtistScreen(vm: AppViewModel, nav: NavController, artistName: String) {
             TopBarMenu(vm, overMedia = !showCollapsedBar)
         }
 
-        openAlbum?.let { selected ->
-            HomeCardSheet(card = selected, vm = vm, onDismiss = { openAlbum = null })
+        albumCards.firstOrNull { it.key == openAlbumKey }?.let { selected ->
+            HomeCardSheet(card = selected, vm = vm, onDismiss = { openAlbumKey = null })
         }
         selectedOnlineAlbum?.let { selected ->
             OnlineArtistAlbumSheet(

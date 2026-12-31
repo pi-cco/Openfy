@@ -191,6 +191,19 @@ class YouTubePlaylistParserTest {
         assertTrue((err as VideoInitialParseResult.Failure).error is ImportError.PrivatePlaylist)
     }
 
+    @Test
+    fun playlistStripsOnlyTheCreditedArtistFromCombinedLabels() {
+        val rows = JSONArray()
+            .put(trackItem("vid11111111", "First Light - Northern Stars", "Northern Stars", "Midnight", "3:45"))
+            .put(trackItem("vid22222222", "First Light - Live", "Northern Stars", "Concert", "4:00"))
+        val response = JSONObject().put("musicPlaylistShelfRenderer", JSONObject().put("contents", rows))
+        val page = (VideoPlaylistParser.parseInitialPage(response, "PL12345678") as VideoInitialParseResult.Success).page
+
+        assertEquals(listOf("First Light", "First Light - Live"), page.tracks.map { it.title })
+        assertEquals(listOf("Northern Stars", "Northern Stars"), page.tracks.map { it.artist })
+        assertEquals(listOf("Midnight", "Concert"), page.tracks.map { it.album })
+    }
+
     private fun runs(text: String): JSONObject =
         JSONObject().put("runs", JSONArray().put(JSONObject().put("text", text)))
 

@@ -57,6 +57,7 @@ interface FavoriteTrackDao {
         if (existingNew != null) {
             val merged = existingNew.copy(
                 sourceUrl = existingNew.sourceUrl ?: sourceUrl ?: existingOld.sourceUrl,
+                album = existingNew.album ?: existingOld.album,
                 thumbnailUrl = existingNew.thumbnailUrl ?: thumbnailUrl ?: existingOld.thumbnailUrl,
                 durationSeconds = existingNew.durationSeconds.takeIf { it > 0L }
                     ?: durationSeconds.takeIf { it > 0L }

@@ -5,6 +5,8 @@ import com.openfy.app.data.db.DownloadedTrackEntity
 data class ExistingDownloadRecord(
     val id: String,
     val title: String,
+    val artist: String,
+    val album: String?,
     val removableEntity: DownloadedTrackEntity? = null
 )
 
@@ -34,6 +36,8 @@ object DuplicateDownloadPolicy {
             ExistingDownloadRecord(
                 id = entity.id,
                 title = entity.title,
+                artist = entity.artist,
+                album = entity.album,
                 removableEntity = entity
             )
         }
@@ -43,6 +47,8 @@ object DuplicateDownloadPolicy {
                 ExistingDownloadRecord(
                     id = item.trackId,
                     title = item.title,
+                    artist = item.artist,
+                    album = item.album,
                     removableEntity = null
                 )
             }
@@ -71,7 +77,7 @@ object DuplicateDownloadPolicy {
             when {
                 matches.isEmpty() -> {
                     toDownload += track
-                    known += ExistingDownloadRecord(track.id, track.displayTitle)
+                    known += track.asRecord()
                 }
                 choice == DuplicateChoice.REPLACE -> {
                     val removable = matches.mapNotNull { it.removableEntity }
@@ -87,7 +93,7 @@ object DuplicateDownloadPolicy {
                         track
                     }
                     toDownload += targetTrack
-                    known += ExistingDownloadRecord(targetTrack.id, targetTrack.displayTitle)
+                    known += targetTrack.asRecord()
                 }
                 choice == DuplicateChoice.KEEP -> {
                     val newTitle = uniqueTitle(track.displayTitle, known.map { it.title })
@@ -101,7 +107,7 @@ object DuplicateDownloadPolicy {
                         title = newTitle
                     )
                     toDownload += kept
-                    known += ExistingDownloadRecord(kept.id, kept.title)
+                    known += kept.asRecord()
                 }
                 else -> skipped++
             }
@@ -137,13 +143,24 @@ object DuplicateDownloadPolicy {
         return candidate
     }
 
+    private fun Track.asRecord() = ExistingDownloadRecord(id, displayTitle, artist, album)
+
+    private fun knownAlbum(album: String?) = album?.let(::normalizeTitle)
+        ?.takeUnless { it.isBlank() || it == "uncategorized" || it == "unknown album" }
+
     private fun matchesAny(
         track: Track,
         known: List<ExistingDownloadRecord>
     ): List<ExistingDownloadRecord> {
         val normalizedTitle = normalizeTitle(track.displayTitle)
+        val artist = normalizeTitle(track.artist)
+        val album = knownAlbum(track.album)
         return known.filter { record ->
-            record.id == track.id || normalizeTitle(record.title) == normalizedTitle
+            if (record.id == track.id) return@filter true
+            if (artist.isBlank() || artist == "unknown artist" || track.title.isBlank()) return@filter false
+            if (normalizeTitle(record.title) != normalizedTitle || normalizeTitle(record.artist) != artist) return@filter false
+            val otherAlbum = knownAlbum(record.album)
+            album == null || otherAlbum == null || album == otherAlbum
         }
     }
 }

@@ -4,6 +4,8 @@ import android.util.Log
 import com.openfy.app.data.search.InnertubeContinuationPage
 import com.openfy.app.data.search.InnertubeContinuationPagination
 import com.openfy.app.data.search.NewPipeDownloader
+import com.openfy.app.data.model.Track
+import com.openfy.app.data.search.SourceCredits
 import com.openfy.app.data.search.TrackTitleParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -205,8 +207,12 @@ class VideoPlaylistImporter(
             page = more.nextPage
         }
 
-        val tracks = rawItems.take(MAX_TRACKS).mapNotNull { stream ->
+        val extracted = rawItems.take(MAX_TRACKS).mapNotNull { stream ->
             streamToImportedTrack(stream, parsed.source)
+        }
+        val credits = SourceCredits.forCollection(extracted.map { Track(it.externalId.orEmpty(), it.title, it.artist) })
+        val tracks = extracted.zip(credits) { track, credit ->
+            track.copy(title = credit.title, artist = credit.artist, album = credit.album)
         }
 
         if (tracks.isEmpty()) {
@@ -244,8 +250,7 @@ class VideoPlaylistImporter(
         if (lower == "[deleted video]" || lower == "[private video]") return null
 
         val videoId = extractVideoIdFromUrl(item.url) ?: return null
-        val (cleanTitle, parsedArtist) = TrackTitleParser.parse(rawTitle)
-        val artist = parsedArtist.ifBlank { normalizeSpaces(item.uploaderName) }
+        val (cleanTitle, artist) = TrackTitleParser.parseVideo(rawTitle, item.uploaderName.orEmpty())
         val thumb = item.thumbnails.maxByOrNull { it.width }?.url
             ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
 

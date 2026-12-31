@@ -21,18 +21,18 @@ object ImportedTrackMatchPolicy {
         RegexOption.IGNORE_CASE
     )
     private val FEAT_SUFFIX = Regex(
-        """\s*(?:feat\.?|ft\.?|featuring|with)\s+.+$""",
+        """\s+(?:feat\.?|ft\.?|featuring)\s+.+$""",
         RegexOption.IGNORE_CASE
     )
     private val ARTIST_SPLIT = Regex(
-        """\s*(?:,|;|&|\bx\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|•|·|\||/)\s*""",
+        """\s*[,;•·|]\s*|\s+(?:&|x|feat\.?|ft\.?|featuring|with|/)\s+""",
         RegexOption.IGNORE_CASE
     )
     private val ARTIST_NOISE_SUFFIX = Regex(
-        """\s*(?:-\s*topic|topic|vevo|official(?:\s+music)?(?:\s+channel)?)\s*$""",
+        """(?:\s*-\s*topic|\s+topic|(?<=\p{L})vevo|\s+official(?:\s+music)?(?:\s+channel)?)\s*$""",
         RegexOption.IGNORE_CASE
     )
-    private val NON_ALNUM = Regex("[^a-z0-9\\s]+")
+    private val NON_ALNUM = Regex("""[^\p{L}\p{M}\p{N}\s]+""")
     private val MULTI_SPACE = Regex("\\s+")
 
     /** Meaningful musical version qualifiers that must distinguish distinct versions of a track. */
@@ -137,7 +137,7 @@ object ImportedTrackMatchPolicy {
     fun normalizeKey(artist: String, title: String): String {
         val normArtist = normalizeArtistForKey(artist)
         val normTitle = normalizeTitleForKey(title)
-        if (normArtist.isEmpty() && normTitle.isEmpty()) return ""
+        if (normArtist.isEmpty() || normTitle.isEmpty()) return ""
         return "$normArtist::$normTitle"
     }
 
@@ -164,71 +164,37 @@ object ImportedTrackMatchPolicy {
         if (candidates.isEmpty()) return null
         var bestTrack: Track? = null
         var bestScore = Int.MIN_VALUE
+        val missingArtist = normalizeArtistForKey(source.artist).isEmpty()
+        var inferredArtist: String? = null
         for (candidate in candidates) {
             val score = scoreCandidate(source, candidate)
+            if (score < MIN_ACCEPTANCE_SCORE) continue
+            if (missingArtist) {
+                val artist = normalizeArtistForKey(candidate.artist)
+                if (inferredArtist != null && inferredArtist != artist) return null
+                inferredArtist = artist
+            }
             if (score > bestScore) {
                 bestScore = score
                 bestTrack = candidate
             }
         }
-        return if (bestScore >= MIN_ACCEPTANCE_SCORE) bestTrack else null
+        return bestTrack
     }
 
     fun scoreCandidate(source: Track, candidate: Track): Int {
-        val sourceTitleFull = normalizeTitleForKey(source.title)
-        val candidateTitleFull = normalizeTitleForKey(candidate.title)
-        val sourceTitleBase = stripQualifiers(sourceTitleFull)
-        val candidateTitleBase = stripQualifiers(candidateTitleFull)
-
-        if (candidateTitleFull.isEmpty()) return Int.MIN_VALUE / 2
-
-        var score = 0
-
-        // 1. Title similarity
-        val titleOverlap = tokenOverlap(sourceTitleBase, candidateTitleBase)
-        score += when {
-            sourceTitleFull.isNotEmpty() && sourceTitleFull == candidateTitleFull -> 52
-            sourceTitleBase.isNotEmpty() && sourceTitleBase == candidateTitleBase -> 40
-            sourceTitleBase.isNotEmpty() && (
-                candidateTitleBase.contains(sourceTitleBase) ||
-                    sourceTitleBase.contains(candidateTitleBase)
-                ) -> 30
-            else -> (titleOverlap * 34.0).toInt()
+        // Duration and upload labels can rank competing recordings, but cannot
+        // establish identity when either the title or the credit differs.
+        val title = normalizeTitleForKey(source.title)
+        if (title.isEmpty() || title != normalizeTitleForKey(candidate.title)) return Int.MIN_VALUE
+        val artist = normalizeArtistForKey(source.artist)
+        val candidateArtist = normalizeArtistForKey(candidate.artist)
+        var score = when {
+            candidateArtist.isEmpty() -> return Int.MIN_VALUE
+            artist.isEmpty() -> 52
+            artist == candidateArtist -> 88
+            else -> return Int.MIN_VALUE
         }
-        if (titleOverlap == 0.0 && sourceTitleFull != candidateTitleFull && sourceTitleBase != candidateTitleBase) {
-            score -= 30
-        }
-
-        // 2. Artist matching (multi-artist aware)
-        val sourceArtists = splitArtists(source.artist)
-            .map(::normalizeSingleArtist)
-            .filter { it.isNotEmpty() && it != "unknown artist" }
-        val candidateArtists = splitArtists(candidate.artist)
-            .map(::normalizeSingleArtist)
-            .filter { it.isNotEmpty() && it != "unknown artist" }
-        val candidateFullText = fold("${candidate.artist} ${candidate.title}")
-
-        if (sourceArtists.isNotEmpty()) {
-            val primarySource = sourceArtists.first()
-            val primaryExact = candidateArtists.any { it == primarySource }
-            val anyExact = sourceArtists.any { sa -> candidateArtists.any { ca -> ca == sa } }
-            val primaryContained = candidateArtists.any { ca ->
-                ca.contains(primarySource) || primarySource.contains(ca)
-            } || candidateFullText.contains(primarySource)
-            val bestArtistTokenOverlap = sourceArtists.maxOfOrNull { sa ->
-                candidateArtists.maxOfOrNull { ca -> tokenOverlap(sa, ca) } ?: 0.0
-            } ?: 0.0
-
-            score += when {
-                primaryExact -> 36
-                anyExact -> 28
-                primaryContained -> 22
-                bestArtistTokenOverlap >= 0.5 -> (bestArtistTokenOverlap * 22.0).toInt()
-                else -> -28
-            }
-        }
-
-        // 3. Duration proximity
         if (source.durationSeconds > 0L && candidate.durationSeconds > 0L) {
             val diff = abs(source.durationSeconds - candidate.durationSeconds)
             score += when {
@@ -242,7 +208,7 @@ object ImportedTrackMatchPolicy {
             }
         }
 
-        // 4. Version qualifier alignment & unwanted variant penalties
+        // Version qualifier alignment and unwanted variant penalties
         val sourceContext = fold("${source.title} ${source.artist}")
         val candidateContext = fold("${candidate.title} ${candidate.artist}")
 
@@ -267,7 +233,7 @@ object ImportedTrackMatchPolicy {
             }
         }
 
-        // 5. Small tie-breaker favoring clean YouTube Music topic/official uploads
+        // Prefer an official upload when scores are otherwise equal.
         val rawCandArtist = candidate.artist.lowercase(Locale.ROOT)
         if (rawCandArtist.endsWith("- topic") || rawCandArtist.endsWith(" topic")) {
             score += 4
@@ -305,10 +271,7 @@ object ImportedTrackMatchPolicy {
         return result to duplicates
     }
 
-    internal fun primaryArtistNormalized(artist: String): String =
-        splitArtists(artist).firstOrNull()?.let(::normalizeSingleArtist).orEmpty()
-
-    internal fun normalizeTitleForKey(title: String): String {
+    private fun normalizeTitleForKey(title: String): String {
         val cleaned = cleanTitleDisplay(title)
         return fold(cleaned)
     }
@@ -357,7 +320,7 @@ object ImportedTrackMatchPolicy {
             .map(::normalizeSingleArtist)
             .filter { it.isNotEmpty() }
             .distinct()
-        return parts.joinToString(" ")
+        return parts.joinToString(",")
     }
 
     private fun normalizeSingleArtist(artist: String): String {
@@ -371,23 +334,6 @@ object ImportedTrackMatchPolicy {
         return ARTIST_SPLIT.split(normalized).map { it.trim() }.filter { it.isNotEmpty() }
     }
 
-    private fun stripQualifiers(normalizedTitle: String): String {
-        var result = normalizedTitle
-        for (qualifier in DISTINCT_VERSION_QUALIFIERS) {
-            result = result.replace(Regex("\\b${Regex.escape(qualifier)}\\b"), " ")
-        }
-        return MULTI_SPACE.replace(result, " ").trim()
-    }
-
-    private fun tokenOverlap(a: String, b: String): Double {
-        val tokensA = a.split(' ').filter { it.length > 1 || it.all(Char::isDigit) }.toSet()
-        val tokensB = b.split(' ').filter { it.length > 1 || it.all(Char::isDigit) }.toSet()
-        if (tokensA.isEmpty() || tokensB.isEmpty()) return 0.0
-        val intersection = tokensA.count { it in tokensB }.toDouble()
-        val union = (tokensA.size + tokensB.size - intersection).coerceAtLeast(1.0)
-        return intersection / union
-    }
-
     private fun containsWordOrPhrase(haystack: String, needle: String): Boolean {
         if (haystack.isEmpty() || needle.isEmpty()) return false
         return Regex("(?<![a-z0-9])${Regex.escape(needle)}(?![a-z0-9])").containsMatchIn(haystack)
@@ -395,12 +341,12 @@ object ImportedTrackMatchPolicy {
 
     private fun fold(raw: String): String {
         val decomposed = Normalizer.normalize(normalizeSpaces(raw), Normalizer.Form.NFD)
-        val ascii = COMBINING_MARKS.replace(decomposed, "")
+        val folded = COMBINING_MARKS.replace(decomposed, "")
             .lowercase(Locale.ROOT)
             .replace("&", " and ")
             .replace("'", "")
             .replace("’", "")
-        return MULTI_SPACE.replace(NON_ALNUM.replace(ascii, " "), " ").trim()
+        return MULTI_SPACE.replace(NON_ALNUM.replace(folded, " "), " ").trim()
     }
 
     private const val MIN_ACCEPTANCE_SCORE = 25

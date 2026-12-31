@@ -6,6 +6,7 @@ import com.openfy.app.data.model.SearchCollection
 import com.openfy.app.data.model.SearchItem
 import com.openfy.app.data.model.SearchItemKind
 import com.openfy.app.data.model.Track
+import com.openfy.app.data.model.inCollection
 import com.openfy.app.util.optNullableString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -113,13 +114,13 @@ class VideoCatalogSearchProvider : SearchProvider {
         for (item in items) {
             when (item) {
                 is org.schabi.newpipe.extractor.playlist.PlaylistInfoItem -> {
-                    val title = item.name
+                    val playlistId = item.url.substringAfter("list=", item.url).substringBefore("&")
                     result.add(
                         SearchCollection(
-                            id = item.url.substringAfter("list=", item.url).substringBefore("&"),
-                            title = title,
+                            id = playlistId,
+                            title = item.name,
                             subtitle = item.uploaderName.orEmpty(),
-                            kind = if (title.contains("album", true)) CollectionKind.ALBUM else CollectionKind.PLAYLIST,
+                            kind = if (playlistId.startsWith("OLAK")) CollectionKind.ALBUM else CollectionKind.PLAYLIST,
                             thumbnailUrl = item.thumbnails.firstOrNull()?.url,
                             sourceUrl = item.url
                         )
@@ -241,27 +242,27 @@ class VideoCatalogSearchProvider : SearchProvider {
                 }
             }
         }
-        all.distinctBy { it.url }.take(limit).map { it.toTrack() }
+        SourceCredits.forCollection(all.distinctBy { it.url }.take(limit).map { it.toTrack().inCollection(item) })
     }
 
     override suspend fun resolve(track: Track): Track? = withContext(Dispatchers.IO) {
         val url = track.sourceUrl ?: return@withContext null
         val info = StreamInfo.getInfo(ServiceList.YouTube, url)
-        val (title, artist) = TrackTitleParser.parse(info.name)
+        val (title, artist) = TrackTitleParser.parseVideo(info.name, info.uploaderName.orEmpty())
         track.copy(
             title = title,
-            artist = artist.ifBlank { info.uploaderName.orEmpty() },
+            artist = artist,
             durationSeconds = info.duration,
             thumbnailUrl = info.thumbnails.firstOrNull()?.url
         )
     }
 
     private fun StreamInfoItem.toTrack(): Track {
-        val (title, artist) = TrackTitleParser.parse(name)
+        val (title, artist) = TrackTitleParser.parseVideo(name, uploaderName.orEmpty())
         return Track(
             id = url.substringAfter("v=", url).substringBefore("&"),
             title = title,
-            artist = artist.ifBlank { uploaderName.orEmpty() },
+            artist = artist,
             durationSeconds = duration,
             thumbnailUrl = thumbnails.firstOrNull()?.url,
             sourceUrl = url

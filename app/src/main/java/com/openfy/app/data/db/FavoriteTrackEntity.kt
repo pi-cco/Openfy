@@ -11,5 +11,6 @@ data class FavoriteTrackEntity(
     val durationSeconds: Long,
     val thumbnailUrl: String?,
     val sourceUrl: String?,
-    val addedAt: Long = System.currentTimeMillis()
+    val addedAt: Long = System.currentTimeMillis(),
+    val album: String? = null
 )

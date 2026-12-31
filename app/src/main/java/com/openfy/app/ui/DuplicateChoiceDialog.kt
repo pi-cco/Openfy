@@ -34,7 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.openfy.app.data.model.DuplicateChoice
 
-/** Modern bottom sheet shown once per batch when a same-title download already exists. */
+/** Shown once per batch when a matching download already exists. */
 @Composable
 fun DuplicateChoiceDialog(vm: AppViewModel) {
     val prompt by vm.duplicatePrompt.collectAsState()

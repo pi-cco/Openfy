@@ -19,6 +19,7 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.openfy.app.data.model.RecommendationScope
 import com.openfy.app.data.model.Track
+import com.openfy.app.data.metadata.LibraryMetadataPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -485,6 +486,21 @@ object PlayerController {
         resetHistory()
     }
 
+    fun refreshCredits(changes: List<Track>) {
+        val byId = changes.associateBy { it.id }
+        fun refresh(old: Track): Track {
+            val new = byId[old.id] ?: return old
+            return old.copy(title = new.title, artist = new.artist, album = new.album, genre = new.genre ?: old.genre)
+        }
+        queue = queue.map(::refresh)
+        _queue.value = queue
+        _currentTrack.value?.takeIf { it.id in byId }?.let {
+            val updated = refresh(it)
+            _currentTrack.value = updated
+            persistLastTrack(updated)
+        }
+    }
+
     private fun persistLastTrack(track: Track) {
         val json = JSONObject().apply {
             put("id", track.id)
@@ -531,7 +547,7 @@ object PlayerController {
                 localPath = json.optString("localPath").takeUnless { it.isBlank() || it == "null" },
                 album = json.optString("album").takeUnless { it.isBlank() || it == "null" },
                 genre = json.optString("genre").takeUnless { it.isBlank() || it == "null" }
-            )
+            ).let(LibraryMetadataPolicy::clean)
         }.getOrNull()
     }
 

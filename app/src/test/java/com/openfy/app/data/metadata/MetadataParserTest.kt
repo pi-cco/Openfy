@@ -9,6 +9,28 @@ class MetadataParserTest {
     private val enricher = MetadataEnricher()
 
     @Test
+    fun rejectsAlbumOfAnotherArtistWithTheSameSongTitle() {
+        val response = """{"results":[{"trackName":"Home","artistName":"Other","collectionName":"Wrong Album"}]}"""
+        assertNull(enricher.parseItunesMetadata(response, "Home", "Sunset").album)
+    }
+
+    @Test
+    fun rejectsAlbumOfAnotherSongByTheSameArtist() {
+        val response = """{"data":[{"title":"Away","artist":{"name":"Sunset"},"album":{"title":"Wrong Album"}}]}"""
+        assertNull(enricher.parseDeezerMetadata(response, "Home", "Sunset").album)
+    }
+
+    @Test
+    fun preservesNonLatinCreditsAndDoesNotGuessBetweenArtistsWhenMissing() {
+        val response = """{"results":[
+            {"trackName":"家","artistName":"雪","collectionName":"Winter"},
+            {"trackName":"家","artistName":"花","collectionName":"Spring"}
+        ]}"""
+        assertNull(enricher.parseItunesMetadata(response, "家", "Unknown artist").artist)
+        assertEquals("Spring", enricher.parseItunesMetadata(response, "家", "花").album)
+    }
+
+    @Test
     fun itunesParserExtractsBestMatchMetadataAndDuration() {
         val json = """
             {

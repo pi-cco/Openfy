@@ -208,6 +208,7 @@ class PlaylistImportRepository(
                     val addedAt = track.addedAtMillis ?: (baseTimestamp - index.toLong())
                     batchToInsert += FavoriteTrackEntity(
                         id = resolved.trackId,
+                        album = track.album ?: localIndex.byId[resolved.trackId]?.album,
                         title = track.title.ifBlank { "Untitled" },
                         artist = track.artist.ifBlank { "Unknown artist" },
                         durationSeconds = resolved.durationSeconds,
@@ -344,30 +345,20 @@ class PlaylistImportRepository(
 
     private data class LocalLibraryIndex(
         val byId: Map<String, DownloadedTrackEntity>,
-        val byNormalizedKey: Map<String, DownloadedTrackEntity>,
-        val byPrimaryArtistAndTitle: Map<String, DownloadedTrackEntity>
+        val byNormalizedKey: Map<String, DownloadedTrackEntity>
     )
 
     private fun buildLocalLibraryIndex(tracks: List<DownloadedTrackEntity>): LocalLibraryIndex {
         val byId = HashMap<String, DownloadedTrackEntity>(tracks.size)
         val byNormKey = HashMap<String, DownloadedTrackEntity>(tracks.size)
-        val byPrimary = HashMap<String, DownloadedTrackEntity>(tracks.size)
         for (track in tracks) {
             byId[track.id] = track
             val normKey = ImportedTrackMatchPolicy.normalizeKey(track.artist, track.title)
             if (normKey.isNotEmpty() && normKey !in byNormKey) {
                 byNormKey[normKey] = track
             }
-            val primaryArtist = ImportedTrackMatchPolicy.primaryArtistNormalized(track.artist)
-            val normTitle = ImportedTrackMatchPolicy.normalizeTitleForKey(track.title)
-            if (primaryArtist.isNotEmpty() && normTitle.isNotEmpty()) {
-                val primaryKey = "$primaryArtist::$normTitle"
-                if (primaryKey !in byPrimary) {
-                    byPrimary[primaryKey] = track
-                }
-            }
         }
-        return LocalLibraryIndex(byId, byNormKey, byPrimary)
+        return LocalLibraryIndex(byId, byNormKey)
     }
 
     private data class ResolvedTrackIdentity(
@@ -393,15 +384,6 @@ class PlaylistImportRepository(
         val normKey = ImportedTrackMatchPolicy.normalizeKey(track.artist, track.title)
         val localByNorm = localById
             ?: normKey.takeIf { it.isNotEmpty() }?.let { localIndex.byNormalizedKey[it] }
-            ?: run {
-                val primaryArtist = ImportedTrackMatchPolicy.primaryArtistNormalized(track.artist)
-                val normTitle = ImportedTrackMatchPolicy.normalizeTitleForKey(track.title)
-                if (primaryArtist.isNotEmpty() && normTitle.isNotEmpty()) {
-                    localIndex.byPrimaryArtistAndTitle["$primaryArtist::$normTitle"]
-                } else {
-                    null
-                }
-            }
 
         if (localByNorm != null) {
             return ResolvedTrackIdentity(
@@ -468,6 +450,7 @@ class PlaylistImportRepository(
             entities += PlaylistTrackEntity(
                 playlistId = "",
                 trackId = resolved.trackId,
+                album = track.album ?: localIndex.byId[resolved.trackId]?.album,
                 title = track.title.ifBlank { "Untitled" },
                 artist = track.artist.ifBlank { "Unknown artist" },
                 durationSeconds = resolved.durationSeconds,

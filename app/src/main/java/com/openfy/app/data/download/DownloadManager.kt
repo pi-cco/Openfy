@@ -3,6 +3,7 @@ package com.openfy.app.data.download
 import android.content.Context
 import android.content.SharedPreferences
 import android.media.MediaScannerConnection
+import androidx.room.withTransaction
 import com.openfy.app.OpenfyApp
 import com.openfy.app.data.convert.FallbackConvertProvider
 import com.openfy.app.data.convert.InvidiousAudioProvider
@@ -14,6 +15,7 @@ import com.openfy.app.data.metadata.MetadataEnricher
 import com.openfy.app.data.model.DownloadQuality
 import com.openfy.app.data.model.Track
 import com.openfy.app.data.search.RemoteAudioResolver
+import com.openfy.app.data.search.SourceCredits
 import com.openfy.app.player.PlaybackCache
 import com.openfy.app.player.StreamPreloadPolicy
 import com.openfy.app.util.FileNames
@@ -166,7 +168,10 @@ class DownloadManager(context: Context) {
         resolvedDir.warningMessage?.let { warning -> onStorageWarning?.invoke(warning) }
         val dir = resolvedDir.directory
         if (!dir.exists()) dir.mkdirs()
-        val enriched = metadata.enrich(track)
+        val credited = if (track.artist.isBlank() || track.artist.equals("Unknown artist", true) || track.album.isNullOrBlank()) {
+            SourceCredits.forCollection(listOf(track)).single()
+        } else track
+        val enriched = metadata.enrich(credited)
         val stem = FileNames.trackStem(enriched.displayArtist, enriched.displayTitle, enriched.id)
         val attemptStem = "${stem}_${System.nanoTime()}"
         val obtained = obtainAudio(enriched, dir, stem, attemptStem, onProgress)
@@ -229,8 +234,15 @@ class DownloadManager(context: Context) {
                 playCount = existing?.playCount ?: 0,
                 lastPlayedAt = existing?.lastPlayedAt ?: 0
             )
-            dao.upsert(entity)
-            playlistDao.updateLocalPath(entity.id, entity.localPath)
+            val db = OpenfyApp.instance.database
+            db.withTransaction {
+                dao.upsert(entity)
+                playlistDao.updateLocalPath(entity.id, entity.localPath)
+                if (entity.album != "Uncategorized") {
+                    db.libraryMetadataDao().fillPlaylistAlbum(entity.id, entity.album)
+                    db.libraryMetadataDao().fillFavoriteAlbum(entity.id, entity.album)
+                }
+            }
             scanFinalAudioFile(dir, file)
             entity
         } catch (e: CancellationException) {

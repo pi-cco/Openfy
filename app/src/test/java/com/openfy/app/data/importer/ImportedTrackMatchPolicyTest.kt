@@ -11,6 +11,46 @@ import org.junit.Test
 class ImportedTrackMatchPolicyTest {
 
     @Test
+    fun refusesAmbiguousArtistAndConflictingCollaborators() {
+        val source = Track("imp:1", "Home", "Unknown artist")
+        val first = Track("1", "Home", "Nova")
+        val second = Track("2", "Home", "River")
+        assertNull(ImportedTrackMatchPolicy.selectBestMatch(source, listOf(first, second)))
+        assertEquals(first, ImportedTrackMatchPolicy.selectBestMatch(source, listOf(first)))
+        assertNull(ImportedTrackMatchPolicy.selectBestMatch(
+            source.copy(artist = "Nova feat. River"),
+            listOf(first.copy(artist = "Nova feat. Dawn"))
+        ))
+        assertEquals(
+            ImportedTrackMatchPolicy.normalizeKey("Nova feat. River", "Home"),
+            ImportedTrackMatchPolicy.normalizeKey("Nova, River", "Home")
+        )
+    }
+
+    @Test
+    fun importRequiresBothTheTitleAndKnownArtistEvenWhenDurationMatches() {
+        val source = Track("imp:1", "Home", "Sunset", durationSeconds = 210)
+        val alternatives = listOf(
+            Track("other", "Home", "Unrelated", durationSeconds = 210),
+            Track("substring", "Home", "Sunset Orchestra", durationSeconds = 210),
+            Track("sequel", "Home Again", "Sunset", durationSeconds = 210),
+            Track("live", "Home (Live)", "Sunset", durationSeconds = 210)
+        )
+        assertNull(ImportedTrackMatchPolicy.selectBestMatch(source, alternatives))
+    }
+
+    @Test
+    fun localMatchingPreservesNonLatinCharactersAndWordsInsideTitles() {
+        fun key(artist: String, title: String) = ImportedTrackMatchPolicy.normalizeKey(artist, title)
+        assertNotEquals(key("星", "Home"), key("花", "Home"))
+        assertNotEquals(key("Sunset", "冬"), key("Sunset", "春"))
+        assertNotEquals(key("Sunset", "Stay With Me"), key("Sunset", "Stay"))
+        assertNotEquals(key("Sunset", "Drift Away"), key("Sunset", "Dri"))
+        assertEquals("", key("Unknown artist", "Home"))
+        assertEquals("", key("Sunset", ""))
+    }
+
+    @Test
     fun deferredResolutionPolicyClassifiesDeezerExternalImportedAndVideoTracks() {
         val deezer = Track("deezer-track:123:0", "Song", "Artist", sourceUrl = "https://api.deezer.com/album/123")
         val spotify = Track("sp:0VjIjW4GlUZAMYd2vXMi3b", "Blinding Lights", "The Weeknd", sourceUrl = "https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b")

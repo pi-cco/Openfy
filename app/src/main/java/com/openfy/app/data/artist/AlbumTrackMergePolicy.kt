@@ -1,6 +1,7 @@
 package com.openfy.app.data.artist
 
 import com.openfy.app.data.db.DownloadedTrackEntity
+import com.openfy.app.data.library.LibraryGroupingPolicy
 import com.openfy.app.data.model.Track
 import java.text.Normalizer
 import java.util.Locale
@@ -36,8 +37,7 @@ internal object AlbumTrackMergePolicy {
     /**
      * Merges downloaded tracks with online catalog tracks for an album.
      * Downloaded tracks keep priority when matched by ID or normalized title
-     * (preferring the same normalized artist), duplicates in the downloaded
-     * library are collapsed, and the online catalog order is preserved. Any
+     * and artist. Duplicate library entries are collapsed in catalog order. Any
      * downloaded track absent from the online catalog is appended so nothing in
      * the user's library is ever hidden.
      */
@@ -45,14 +45,15 @@ internal object AlbumTrackMergePolicy {
         downloaded: List<DownloadedTrackEntity>,
         online: List<Track>
     ): List<AlbumSheetTrack> {
-        val uniqueDownloaded = dedupeDownloaded(downloaded)
+        val uniqueDownloaded = queueableTracks(downloaded)
         if (online.isEmpty()) return uniqueDownloaded.map { AlbumSheetTrack.Downloaded(it) }
 
         val remainingDownloaded = uniqueDownloaded.toMutableList()
+        val catalogIds = online.mapTo(mutableSetOf()) { it.id }
         val result = mutableListOf<AlbumSheetTrack>()
 
         online.forEach { catalogTrack ->
-            val matchIndex = findMatchIndex(remainingDownloaded, catalogTrack)
+            val matchIndex = findMatchIndex(remainingDownloaded, catalogTrack, catalogIds)
             if (matchIndex >= 0) {
                 result += AlbumSheetTrack.Downloaded(remainingDownloaded.removeAt(matchIndex))
             } else {
@@ -66,45 +67,48 @@ internal object AlbumTrackMergePolicy {
         return result
     }
 
-    /**
-     * Only downloaded tracks belong in the automatic album playback queue;
-     * online-only tracks are streamed only when pressed directly by the user.
-     * Duplicate library entries for the same song are collapsed, keeping the
-     * first occurrence so queue order stays stable.
-     */
-    fun queueableTracks(downloaded: List<DownloadedTrackEntity>): List<DownloadedTrackEntity> =
-        dedupeDownloaded(downloaded)
+    /** Derive playback from the displayed order after merging and removing duplicates. */
+    fun downloadedQueue(sheet: List<AlbumSheetTrack>): List<DownloadedTrackEntity> =
+        sheet.mapNotNull { (it as? AlbumSheetTrack.Downloaded)?.entity }
 
     private fun findMatchIndex(
         downloaded: List<DownloadedTrackEntity>,
-        catalogTrack: Track
+        catalogTrack: Track,
+        catalogIds: Set<String>
     ): Int {
         val exactIdIndex = downloaded.indexOfFirst { it.id == catalogTrack.id }
         if (exactIdIndex >= 0) return exactIdIndex
 
         val catalogTitle = normalize(catalogTrack.title)
         if (catalogTitle.isEmpty()) return -1
-        val catalogArtist = normalize(catalogTrack.artist)
-        var firstTitleMatch = -1
-        var sameArtistMatch = -1
+        val catalogArtist = normalizedCredit(catalogTrack.artist)
+        if (catalogArtist.isBlank() || catalogArtist == "unknown artist") return -1
+        val lead = normalizedCredit(LibraryGroupingPolicy.artistName(catalogTrack.artist))
+        var leadMatch = -1
+        var ambiguous = false
         downloaded.forEachIndexed { index, dl ->
-            if (normalize(dl.title) != catalogTitle) return@forEachIndexed
-            if (firstTitleMatch < 0) firstTitleMatch = index
-            if (sameArtistMatch < 0 && normalize(dl.artist) == catalogArtist) {
-                sameArtistMatch = index
+            if (dl.id in catalogIds || normalize(dl.title) != catalogTitle) return@forEachIndexed
+            val credit = normalizedCredit(dl.artist)
+            if (credit == catalogArtist) return index
+            // Some listings omit guest credits. Never substitute conflicting guests.
+            if (credit == lead || normalizedCredit(LibraryGroupingPolicy.artistName(dl.artist)) == catalogArtist) {
+                if (leadMatch >= 0) ambiguous = true
+                leadMatch = index
             }
         }
-        return if (sameArtistMatch >= 0) sameArtistMatch else firstTitleMatch
+        return if (ambiguous) -1 else leadMatch
     }
 
-    private fun dedupeDownloaded(
+    private fun normalizedCredit(credit: String): String = normalize(credit.replace("/", ""))
+
+    fun queueableTracks(
         downloaded: List<DownloadedTrackEntity>
     ): List<DownloadedTrackEntity> {
         val seenIds = mutableSetOf<String>()
-        val seenSongs = mutableSetOf<String>()
+        val seenSongs = mutableSetOf<Pair<String, String>>()
         val result = mutableListOf<DownloadedTrackEntity>()
         downloaded.forEach { track ->
-            val songKey = "${normalize(track.title)}|${normalize(track.artist)}"
+            val songKey = normalize(track.title) to normalize(track.artist)
             if (track.id in seenIds || songKey in seenSongs) return@forEach
             seenIds += track.id
             seenSongs += songKey
@@ -122,5 +126,6 @@ internal object AlbumTrackMergePolicy {
             .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
             .trim()
             .replace(Regex("\\s+"), " ")
+            .ifBlank { lower.trim() }
     }
 }

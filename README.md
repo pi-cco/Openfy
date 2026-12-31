@@ -9,7 +9,7 @@ No ads. No subscriptions. No social clutter. Just your music.
 ![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
 ![Media3](https://img.shields.io/badge/Media3-ExoPlayer-4285F4?style=flat-square)
 ![Room](https://img.shields.io/badge/Database-Room%20v5-555555?style=flat-square)
-![Version](https://img.shields.io/badge/Version-1.0.7-111111?style=flat-square)
+![Version](https://img.shields.io/badge/Version-1.1.0-111111?style=flat-square)
 
 </div>
 
@@ -45,7 +45,10 @@ No ads. No subscriptions. No social clutter. Just your music.
 - **Playlists & Favourites** — create, rename, reorder, filter in-playlist, and **Download missing** tracks.
 - **Playlist importing** — import public playlists from supported external services via URL while preserving track order, artwork, and metadata, avoiding duplicates, and linking tracks already downloaded locally.
 - **Library export migration** — automatically detects legitimately accessible library export files (`Playlist*.json`, `YourLibrary.json`, GDPR `.zip`, `.csv`, `.m3u/.m3u8`) on first launch without touching private app data of other services, remembers declined prompts, supports manual file picking via Android's document picker, and resumes interrupted migrations safely.
-- **Editable metadata** — update album and genre per downloaded song.
+- **Song details** — use **Edit details** to change a download’s title, artist, album and genre. Title, artist and album edits follow the song into playlists and favourites.
+- **Library repair** — the update removes repeated credits and fills missing playlist and favourite albums from downloads on the device. For swapped names or incorrect albums, open **Settings → Library → Repair song details → Scan**. This optional check sends song IDs to the online catalog and shows the credits returned for those IDs. Select the changes you want and tap **Apply**. Songs without a verified match stay as they are. Repairs keep audio files, playlist order and play history intact.
+- **Album grouping** — albums with the same name are separated by lead artist. Songs keep their guest credits.
+- **Duplicate downloads** — matching source IDs identify the same recording. For different IDs, the title and artist have to match, and two known albums must agree before a song can be skipped or replaced.
 
 ### In-App Updates
 - **GitHub Releases auto-updater** — checks stable releases asynchronously on startup (respecting Offline only and configurable in **Settings → APP UPDATES**), shows changelog and download progress, verifies APK size, SHA-256 digest, package ID, and signing key compatibility, and hands off to Android's package installer via `FileProvider`.

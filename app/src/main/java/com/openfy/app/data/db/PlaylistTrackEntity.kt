@@ -12,5 +12,6 @@ data class PlaylistTrackEntity(
     val thumbnailUrl: String?,
     val sourceUrl: String?,
     val localPath: String?,
-    val position: Int
+    val position: Int,
+    val album: String? = null
 )

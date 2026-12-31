@@ -120,7 +120,48 @@ class AlbumTrackMergePolicyTest {
     }
 
     @Test
-    fun fallsBackToTitleMatchEvenWhenCatalogArtistDiffers() {
+    fun keepsSameTitleByDifferentArtistsSeparate() {
+        val dl = listOf(downloaded("local", "Home", "Nova"))
+        val catalog = listOf(online("catalog", "Home", "River"))
+
+        val merged = AlbumTrackMergePolicy.merge(dl, catalog)
+
+        assertEquals(listOf("on:catalog", "dl:local"), merged.map { it.key })
+    }
+
+    @Test
+    fun keepsExactIdForItsCatalogRowWhenAnEarlierRowHasTheSameMetadata() {
+        val dl = listOf(downloaded("live", "Home", "Nova"))
+        val catalog = listOf(online("studio", "Home", "Nova"), online("live", "Home", "Nova"))
+
+        assertEquals(
+            listOf("on:studio", "dl:live"),
+            AlbumTrackMergePolicy.merge(dl, catalog).map { it.key }
+        )
+    }
+
+    @Test
+    fun keepsConflictingGuestCreditsDistinctEvenWhenTheLeadIsShared() {
+        val dl = listOf(downloaded("river", "Home", "Nova feat. River"))
+        val catalog = listOf(online("dawn", "Home", "Nova feat. Dawn"))
+
+        assertEquals(
+            listOf("on:dawn", "dl:river"),
+            AlbumTrackMergePolicy.merge(dl, catalog).map { it.key }
+        )
+    }
+
+    @Test
+    fun symbolTitlesRemainDistinctInTheQueueAndCatalog() {
+        val dl = listOf(downloaded("plus", "+"), downloaded("minus", "-"))
+        val catalog = listOf(online("1", "-"), online("2", "+"))
+
+        assertEquals(listOf("dl:minus", "dl:plus"), AlbumTrackMergePolicy.merge(dl, catalog).map { it.key })
+        assertFalse(AlbumTrackMergePolicy.albumKey("Nova", "+") == AlbumTrackMergePolicy.albumKey("Nova", "-"))
+    }
+
+    @Test
+    fun matchesEquivalentArtistSpellingsAcrossPunctuation() {
         val dl = listOf(downloaded("yt-1", "Back in Black", "ACDC"))
         val catalog = listOf(online("deezer-track:123:0", "Back In Black", "AC/DC"))
         val merged = AlbumTrackMergePolicy.merge(dl, catalog)
@@ -177,6 +218,18 @@ class AlbumTrackMergePolicyTest {
         )
         val queue = AlbumTrackMergePolicy.queueableTracks(dl)
         assertEquals(listOf("1", "3"), queue.map { it.id })
+    }
+
+    @Test
+    fun downloadedQueueMatchesDisplayedRowsAfterDeduplicationAndCatalogOrdering() {
+        val dl = listOf(
+            downloaded("1", "A"), downloaded("2", "A"), downloaded("3", "B"), downloaded("4", "C")
+        )
+        val catalog = listOf(online("c", "C"), online("d", "D"), online("b", "B"))
+        val sheet = AlbumTrackMergePolicy.merge(dl, catalog)
+
+        assertEquals(listOf("dl:4", "on:d", "dl:3", "dl:1"), sheet.map { it.key })
+        assertEquals(listOf("4", "3", "1"), AlbumTrackMergePolicy.downloadedQueue(sheet).map { it.id })
     }
 
     @Test

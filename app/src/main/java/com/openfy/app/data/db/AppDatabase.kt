@@ -4,6 +4,8 @@ import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.openfy.app.data.metadata.LibraryMetadataPolicy
+import com.openfy.app.data.model.Track
 
 @Database(
     entities = [
@@ -13,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PlaylistEntity::class,
         PlaylistTrackEntity::class
     ],
-    version = 5,
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -21,6 +23,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun searchHistoryDao(): SearchHistoryDao
     abstract fun favoriteTrackDao(): FavoriteTrackDao
     abstract fun playlistDao(): PlaylistDao
+    abstract fun libraryMetadataDao(): LibraryMetadataDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -88,14 +91,45 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        /**
-         * Some development builds cached artist catalogs in schema v6. This branch does not use
-         * that table, so a downgrade only drops the disposable cache and keeps downloaded music,
-         * playlists and favourites intact.
-         */
-        val MIGRATION_6_5 = object : Migration(6, 5) {
+        val MIGRATION_5_7 = object : Migration(5, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE favorite_tracks ADD COLUMN album TEXT")
+                db.execSQL("ALTER TABLE playlist_tracks ADD COLUMN album TEXT")
+                db.execSQL("UPDATE favorite_tracks SET album = (SELECT album FROM downloaded_tracks d WHERE d.id = favorite_tracks.id)")
+                db.execSQL("UPDATE playlist_tracks SET album = (SELECT album FROM downloaded_tracks d WHERE d.id = playlist_tracks.trackId)")
+                cleanCredits(db, "downloaded_tracks")
+                cleanCredits(db, "favorite_tracks")
+                cleanCredits(db, "playlist_tracks")
+            }
+        }
+
+        // Development builds added a disposable catalog cache to the v5 schema.
+        val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("DROP TABLE IF EXISTS artist_catalogs")
+                MIGRATION_5_7.migrate(db)
+            }
+        }
+
+        private fun cleanCredits(db: SupportSQLiteDatabase, table: String) {
+            // Close each cursor before updating. Keep memory bounded for large imports.
+            var lastRow = Long.MIN_VALUE
+            while (true) {
+                val edits = mutableListOf<Pair<Long, Track>>()
+                db.query("SELECT rowid, title, artist FROM $table WHERE rowid > ? ORDER BY rowid LIMIT 500",
+                    arrayOf(lastRow)).use { rows ->
+                    if (!rows.moveToFirst()) return
+                    do {
+                        lastRow = rows.getLong(0)
+                        val old = Track("", rows.getString(1), rows.getString(2))
+                        val clean = LibraryMetadataPolicy.clean(old)
+                        if (old != clean) edits += lastRow to clean
+                    } while (rows.moveToNext())
+                }
+                for ((row, track) in edits) {
+                    db.execSQL("UPDATE $table SET title = ?, artist = ? WHERE rowid = ?",
+                        arrayOf(track.title, track.artist, row))
+                }
             }
         }
     }

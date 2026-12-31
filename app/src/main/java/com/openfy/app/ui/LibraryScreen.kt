@@ -27,6 +27,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -139,7 +142,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
     var searchOpen by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
     var playlistTarget by remember { mutableStateOf<DownloadedTrackEntity?>(null) }
-    var openGroup by remember { mutableStateOf<AppViewModel.LibraryGroup?>(null) }
+    var openGroup by remember(mode) { mutableStateOf<String?>(null) }
     var selectionExpandedGroups by remember { mutableStateOf(setOf<String>()) }
     var showSortSheet by remember { mutableStateOf(false) }
     var showQualitySheet by remember { mutableStateOf(false) }
@@ -166,10 +169,10 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
         onDispose { vm.clearLibrarySelection() }
     }
 
-    fun enterSelectionWith(id: String, groupName: String? = null) {
+    fun enterSelectionWith(id: String, groupKey: String? = null) {
         selectionMode = true
         vm.addLibrarySelection(listOf(id))
-        if (groupName != null) selectionExpandedGroups = selectionExpandedGroups + groupName
+        if (groupKey != null) selectionExpandedGroups = selectionExpandedGroups + groupKey
     }
 
     fun exitSelection() {
@@ -525,7 +528,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                             favoriteIds = favoriteIds,
                             emptyText = "No albums yet. Edit a track to assign its album.",
                             bottomPadding = bottomPadding,
-                            onOpen = { openGroup = it },
+                            onOpen = { openGroup = it.key },
                             onLongPress = { ids -> selectionMode = true; vm.addLibrarySelection(ids) },
                             onPlay = { vm.playLibrary(it.tracks) }
                         )
@@ -536,7 +539,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                             genreArtwork = true,
                             emptyText = "No genres yet.",
                             bottomPadding = bottomPadding,
-                            onOpen = { openGroup = it },
+                            onOpen = { openGroup = it.key },
                             onLongPress = { ids -> selectionMode = true; vm.addLibrarySelection(ids) },
                             onPlay = { vm.playLibrary(it.tracks) }
                         )
@@ -725,16 +728,14 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
         )
     }
 
-    openGroup?.let { group ->
+    openGroup?.let { key ->
         val isGenreMode = mode == "Genres"
-        val latestGroup = if (isGenreMode) {
-            genreGroups.firstOrNull { it.name == group.name } ?: group
-        } else {
-            albumGroups.firstOrNull { it.name == group.name } ?: group
+        val latestGroup = (if (isGenreMode) genreGroups else albumGroups).firstOrNull { it.key == key }
+        if (latestGroup == null) {
+            LaunchedEffect(key) { openGroup = null }
+            return@let
         }
-        val albumArtist = remember(latestGroup.tracks) {
-            latestGroup.tracks.firstOrNull()?.artist.orEmpty()
-        }
+        val albumArtist = latestGroup.albumArtist
         LaunchedEffect(isGenreMode, albumArtist, latestGroup.name) {
             if (!isGenreMode && albumArtist.isNotBlank()) {
                 vm.loadAlbumCatalogTracks(albumArtist, latestGroup.name, latestGroup.artwork)
@@ -756,15 +757,14 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                 currentTrackId = currentTrack?.id,
                 isPlaying = isPlaying,
                 onDismiss = { openGroup = null },
-                onPlayAll = { vm.playLibrary(AlbumTrackMergePolicy.queueableTracks(latestGroup.tracks)); openGroup = null },
-                onPlayTrack = { index -> vm.playLibrary(AlbumTrackMergePolicy.queueableTracks(latestGroup.tracks), index) },
+                onPlayDownloaded = { queue, index -> vm.playLibrary(queue, index); openGroup = null },
                 onPlayOnlineTrack = { track -> vm.play(track); openGroup = null },
                 onDownloadOnlineTrack = { track -> vm.downloadOnlineAlbumTrack(track) },
                 onOpenOnlineOptions = { track -> optionsOnlineTrack = track },
                 onOpenOptions = { track -> optionsTrack = track },
                 onLongPress = { track ->
                     openGroup = null
-                    enterSelectionWith(track.id, latestGroup.name)
+                    enterSelectionWith(track.id, latestGroup.key)
                 },
                 onToggleFavorite = {
                     val allFavorite = latestGroup.tracks.isNotEmpty() &&
@@ -784,10 +784,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
         TrackDetailsSheet(
             track = editingTrack,
             onDismiss = { editing = null },
-            onSave = { album, genre ->
-                vm.setAlbum(editingTrack.id, album)
-                vm.setGenre(editingTrack.id, genre)
-            }
+            onSave = vm::saveTrackDetails
         )
     }
 
@@ -1109,8 +1106,8 @@ private fun SelectionGroupList(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        items(groups, key = { it.name }) { group ->
-            val expanded = group.name in expandedGroups
+        items(groups, key = { it.key }) { group ->
+            val expanded = group.key in expandedGroups
             val ids = remember(group.tracks) { group.tracks.map { it.id } }
             val selectedCount = ids.count { it in selected }
             val allSelected = selectedCount == ids.size && ids.isNotEmpty()
@@ -1142,14 +1139,20 @@ private fun SelectionGroupList(
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(group.name, style = MaterialTheme.typography.titleSmall, color = OpenfyColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = listOf(group.name, group.albumArtist).filter { it.isNotBlank() }.joinToString(" · "),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = OpenfyColors.TextPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Text(
                             "$selectedCount of ${group.tracks.size} · ${formatBytes(groupBytes)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = OpenfyColors.TextSecondary
                         )
                     }
-                    IconButton(onClick = { onToggleExpanded(group.name) }, modifier = Modifier.size(34.dp)) {
+                    IconButton(onClick = { onToggleExpanded(group.key) }, modifier = Modifier.size(34.dp)) {
                         Icon(
                             if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                             contentDescription = if (expanded) "Collapse" else "Show songs",
@@ -1222,7 +1225,7 @@ private fun LibraryCollectionGrid(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            items(groups, key = { it.name }) { group ->
+            items(groups, key = { it.key }) { group ->
                 val allFavorite = remember(group.tracks, favoriteIds) {
                     group.tracks.isNotEmpty() && group.tracks.all { it.id in favoriteIds }
                 }
@@ -1303,7 +1306,10 @@ private fun LibraryCollectionGrid(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = UiTextPolicy.songs(group.tracks.size),
+                        text = listOf(group.albumArtist, UiTextPolicy.songs(group.tracks.size))
+                            .filter { it.isNotBlank() }.joinToString(" · "),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall,
                         color = OpenfyColors.TextSecondary,
                         textAlign = if (artistArtwork) TextAlign.Center else TextAlign.Start
@@ -1323,8 +1329,7 @@ private fun LibraryCollectionSheet(
     currentTrackId: String?,
     isPlaying: Boolean,
     onDismiss: () -> Unit,
-    onPlayAll: () -> Unit,
-    onPlayTrack: (Int) -> Unit,
+    onPlayDownloaded: (List<DownloadedTrackEntity>, Int) -> Unit,
     onPlayOnlineTrack: (Track) -> Unit = {},
     onDownloadOnlineTrack: (Track) -> Unit = {},
     onOpenOnlineOptions: (Track) -> Unit = {},
@@ -1338,18 +1343,15 @@ private fun LibraryCollectionSheet(
         if (isGenre) group.tracks.map { AlbumSheetTrack.Downloaded(it) }
         else AlbumTrackMergePolicy.merge(group.tracks, onlineTracks)
     }
-    val downloadedIndexById = remember(group.tracks) {
-        group.tracks.mapIndexed { idx, track -> track.id to idx }.toMap()
+    val queue = remember(mergedTracks) {
+        AlbumTrackMergePolicy.downloadedQueue(mergedTracks)
     }
-    val sheetArtist = group.tracks.firstOrNull { it.artist.isNotBlank() }?.artist
-        ?: onlineTracks.firstOrNull { it.displayArtist.isNotBlank() }?.displayArtist
-        ?: ""
     val sheetDuration = remember(mergedTracks) { mergedTracks.sumOf { it.durationSeconds } }
     val sheetSubtitle = if (isGenre) {
         UiTextPolicy.songs(group.tracks.size)
     } else {
         HomeUiPolicy.albumSheetSubtitle(
-            artist = sheetArtist,
+            artist = group.albumArtist,
             trackCount = mergedTracks.size,
             totalDurationSeconds = sheetDuration
         )
@@ -1417,7 +1419,7 @@ private fun LibraryCollectionSheet(
                     contentColor = if (allFav) OpenfyColors.BrightHighlight else Color.White
                 )
                 Spacer(Modifier.weight(1f))
-                OpenfyPlayFab(onClick = onPlayAll, size = 50.dp, contentDescription = "Play all")
+                OpenfyPlayFab(onClick = { onPlayDownloaded(queue, 0) }, size = 50.dp, contentDescription = "Play all")
             }
             HorizontalDivider(color = OpenfyColors.HairlineDivider, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
             LazyColumn(
@@ -1434,8 +1436,7 @@ private fun LibraryCollectionSheet(
                                 isPlaying = isPlaying,
                                 isFavorite = dlTrack.id in favoriteIds,
                                 onPlay = {
-                                    downloadedIndexById[dlTrack.id]?.let(onPlayTrack)
-                                    onDismiss()
+                                    onPlayDownloaded(queue, queue.indexOf(dlTrack))
                                 },
                                 onOpenOptions = { onOpenOptions(dlTrack) },
                                 onLongPress = { onLongPress(dlTrack) }
@@ -1627,7 +1628,7 @@ private fun LibraryTrackRow(
     onLongPress: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val subtitle = remember(track.artist, track.album, track.durationSeconds, sizeBytes) {
+    val subtitle = remember(track.title, track.artist, track.album, track.durationSeconds, sizeBytes) {
         buildList {
             add(track.artist)
             val cleanAlbum = track.album.takeIf { it.isNotBlank() && !it.equals("Uncategorized", ignoreCase = true) }
@@ -1700,22 +1701,26 @@ private fun LibraryTrackRow(
 private fun TrackDetailsSheet(
     track: DownloadedTrackEntity,
     onDismiss: () -> Unit,
-    onSave: (String, String) -> Unit
+    onSave: (DownloadedTrackEntity) -> Unit
 ) {
+    var title by remember(track.id) { mutableStateOf(track.title) }
+    var artist by remember(track.id) { mutableStateOf(track.artist) }
     var album by remember(track.id) { mutableStateOf(track.album) }
     var genre by remember(track.id) { mutableStateOf(track.genre) }
     OpenfyModalSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
             Spacer(Modifier.height(6.dp))
             Text("Edit details", style = MaterialTheme.typography.headlineSmall, color = OpenfyColors.TextPrimary)
             Text(
-                text = track.title,
+                text = "Also updates this song in playlists and favourites.",
                 style = MaterialTheme.typography.bodySmall,
                 color = OpenfyColors.TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(16.dp))
+            OpenfyTextField(value = title, onValueChange = { title = it }, label = "Title")
+            Spacer(Modifier.height(12.dp))
+            OpenfyTextField(value = artist, onValueChange = { artist = it }, label = "Artist")
+            Spacer(Modifier.height(12.dp))
             OpenfyTextField(
                 value = album,
                 onValueChange = { album = it },
@@ -1737,7 +1742,16 @@ private fun TrackDetailsSheet(
                 OpenfyTonalPillButton(text = "Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
                 OpenfyPrimaryPillButton(
                     text = "Save",
-                    onClick = { onSave(album, genre); onDismiss() },
+                    enabled = title.isNotBlank() && artist.isNotBlank(),
+                    onClick = {
+                        onSave(track.copy(
+                            title = title.trim(),
+                            artist = artist.trim(),
+                            album = album.trim().ifBlank { "Uncategorized" },
+                            genre = genre.trim().ifBlank { "Uncategorized" }
+                        ))
+                        onDismiss()
+                    },
                     modifier = Modifier.weight(1f)
                 )
             }

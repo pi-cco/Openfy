@@ -10,13 +10,13 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import kotlin.math.abs
 
 data class TrackMetadata(
     val artist: String? = null,
@@ -103,23 +103,9 @@ class MetadataEnricher {
     internal fun parseItunesMetadata(json: String, sourceTitle: String, sourceArtist: String): TrackMetadata {
         val root = parseRoot(json) ?: return TrackMetadata()
         val results = root.optJSONArray("results") ?: return TrackMetadata()
-        var best: JSONObject? = null
-        var bestScore = -1.0
-        for (i in 0 until results.length()) {
-            val item = results.optJSONObject(i) ?: continue
-            val score = score(
-                sourceTitle = sourceTitle,
-                sourceArtist = sourceArtist,
-                candidateTitle = item.optNullableString("trackName").orEmpty(),
-                candidateArtist = item.optNullableString("artistName").orEmpty()
-            )
-            if (score > bestScore) {
-                best = item
-                bestScore = score
-            }
-        }
-        val item = best ?: return TrackMetadata()
-        if (bestScore < MIN_MATCH_SCORE) return TrackMetadata()
+        val item = matchingItem(results, sourceTitle, sourceArtist, "trackName") {
+            it.optNullableString("artistName")
+        } ?: return TrackMetadata()
         val artwork = item.optNullableString("artworkUrl100")
             ?.replace("100x100bb", "600x600bb")
         val durationMs = item.optPositiveLong("trackTimeMillis")
@@ -156,22 +142,9 @@ class MetadataEnricher {
 
     private fun selectBestDeezerItem(root: JSONObject, sourceTitle: String, sourceArtist: String): JSONObject? {
         val data = root.optJSONArray("data") ?: return null
-        var best: JSONObject? = null
-        var bestScore = -1.0
-        for (i in 0 until data.length()) {
-            val item = data.optJSONObject(i) ?: continue
-            val score = score(
-                sourceTitle = sourceTitle,
-                sourceArtist = sourceArtist,
-                candidateTitle = item.optNullableString("title").orEmpty(),
-                candidateArtist = item.optJSONObject("artist")?.optNullableString("name").orEmpty()
-            )
-            if (score > bestScore) {
-                best = item
-                bestScore = score
-            }
+        return matchingItem(data, sourceTitle, sourceArtist, "title") {
+            it.optJSONObject("artist")?.optNullableString("name")
         }
-        return best?.takeIf { bestScore >= MIN_MATCH_SCORE }
     }
 
     private fun deezerMetadataFromItem(item: JSONObject): TrackMetadata {
@@ -232,27 +205,33 @@ class MetadataEnricher {
         null
     }
 
-    private fun score(sourceTitle: String, sourceArtist: String, candidateTitle: String, candidateArtist: String): Double {
-        val titleScore = similarity(sourceTitle, candidateTitle)
-        val artistScore = similarity(sourceArtist, candidateArtist)
-        return titleScore * 0.7 + artistScore * 0.3 - abs(sourceTitle.length - candidateTitle.length).coerceAtMost(40) / 200.0
+    private fun matchingItem(
+        items: JSONArray,
+        sourceTitle: String,
+        sourceArtist: String,
+        titleField: String,
+        artistOf: (JSONObject) -> String?
+    ): JSONObject? {
+        val title = norm(sourceTitle)
+        if (title.isEmpty()) return null
+        val artist = sourceArtist.takeUnless(::isPlaceholder)?.let(::norm)
+        var match: JSONObject? = null
+        var matchedArtist: String? = null
+        for (i in 0 until items.length()) {
+            val item = items.optJSONObject(i) ?: continue
+            if (norm(item.optNullableString(titleField).orEmpty()) != title) continue
+            val credit = artistOf(item)?.takeUnless(::isPlaceholder)?.let(::norm) ?: continue
+            if (credit.isEmpty() || (artist != null && credit != artist)) continue
+            // Without a known artist, a shared song title is ambiguous.
+            if (matchedArtist != null && credit != matchedArtist) return null
+            matchedArtist = credit
+            if (match == null) match = item
+        }
+        return match
     }
-
-    private fun similarity(a: String, b: String): Double {
-        val first = tokens(a)
-        val second = tokens(b)
-        if (first.isEmpty() || second.isEmpty()) return 0.0
-        val shared = first.count { it in second }
-        return shared.toDouble() / maxOf(first.size, second.size)
-    }
-
-    private fun tokens(value: String): List<String> = norm(value)
-        .split(' ')
-        .filter { it.length > 1 && it !in STOP_WORDS }
 
     private fun norm(value: String): String = value.lowercase(Locale.ROOT)
-        .replace(Regex("[^a-z0-9 ]"), " ")
-        .replace(Regex("\\s+"), " ")
+        .replace(Regex("""[^\p{L}\p{M}\p{N}]+"""), " ")
         .trim()
 
     private fun encoded(value: String): String = URLEncoder.encode(value, "UTF-8")
@@ -274,11 +253,4 @@ class MetadataEnricher {
     private fun TrackMetadata.hasUsefulData(): Boolean =
         !artist.isNullOrBlank() || !album.isNullOrBlank() || !genre.isNullOrBlank() ||
             !artwork.isNullOrBlank() || (durationSeconds != null && durationSeconds > 0L)
-
-    companion object {
-        private const val MIN_MATCH_SCORE = 0.3
-        private val STOP_WORDS = setOf(
-            "the", "and", "for", "with", "from", "your", "this", "that", "radio", "official", "music", "video", "hd", "hq"
-        )
-    }
 }

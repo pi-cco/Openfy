@@ -2,10 +2,78 @@ package com.openfy.app.data.search
 
 import com.openfy.app.data.model.CollectionKind
 import com.openfy.app.data.model.SearchCollection
+import com.openfy.app.data.model.Track
+import com.openfy.app.util.optNullableString
 import org.json.JSONArray
 import org.json.JSONObject
 
 internal object InnertubeMusicSearchParser {
+    private val itemLabels = setOf("song", "video", "album", "single", "ep", "explicit")
+    private val nonCredit = Regex(
+        """(?:\d+:)?\d{1,2}:\d{2}|[\d,.]+\s*[KMB]?\s*(?:plays?|views?)|""" +
+            """(?:streamed\s+)?\d+\s+(?:second|minute|hour|day|week|month|year)s?\s+ago""",
+        RegexOption.IGNORE_CASE
+    )
+    private val year = Regex("""(?:19|20)\d{2}""")
+
+    private fun linkedCredits(subtitle: JSONObject?, allowChannel: Boolean): Pair<Set<String>, String?> {
+        val runs = subtitle?.optJSONArray("runs")
+        val artists = linkedSetOf<String>()
+        var album: String? = null
+        if (runs != null) {
+            for (i in 0 until runs.length()) {
+                val run = runs.optJSONObject(i) ?: continue
+                val credit = run.optNullableString("text") ?: continue
+                val pageType = run.optJSONObject("navigationEndpoint")
+                    ?.optJSONObject("browseEndpoint")
+                    ?.optJSONObject("browseEndpointContextSupportedConfigs")
+                    ?.optJSONObject("browseEndpointContextMusicConfig")
+                    ?.optNullableString("pageType")
+                when (pageType) {
+                    "MUSIC_PAGE_TYPE_ARTIST" -> artists += credit
+                    "MUSIC_PAGE_TYPE_USER_CHANNEL" -> if (allowChannel) artists += credit
+                    "MUSIC_PAGE_TYPE_ALBUM" -> album = credit
+                }
+            }
+        }
+        return artists to album
+    }
+
+    fun sourceCredits(root: JSONObject, requested: Set<String>): List<Track> {
+        val entries = root.optJSONArray("queueDatas") ?: return emptyList()
+        return buildList {
+            for (index in 0 until entries.length()) {
+                val item = entries.optJSONObject(index)?.optJSONObject("content")
+                    ?.optJSONObject("playlistPanelVideoRenderer") ?: continue
+                val id = item.optNullableString("videoId")?.takeIf { it in requested } ?: continue
+                val title = text(item.optJSONObject("title")).trim().takeIf { it.isNotBlank() } ?: continue
+                val (artists, album) = linkedCredits(item.optJSONObject("longBylineText"), allowChannel = false)
+                if (artists.isEmpty()) continue
+                val (song, artist) = TrackTitleParser.parse(title, artists.joinToString(", "))
+                if (artist.isNotBlank()) add(Track(id, song, artist, album = album))
+            }
+        }
+    }
+
+    /** Search combines credits in one column. Playlist rows may supply a separate album column. */
+    fun songCredits(flex: JSONArray): Pair<String, String?> {
+        fun column(index: Int) = flex.optJSONObject(index)
+            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+            ?.optJSONObject("text")
+        val subtitle = column(1)
+        val (artists, album) = linkedCredits(subtitle, allowChannel = true)
+        val fields = text(subtitle).split('•', '·').map(String::trim)
+            .dropWhile { it.lowercase() in itemLabels }
+        fun credit(value: String?) = value?.trim()?.takeUnless {
+            it.isBlank() || it.equals("null", true) || nonCredit.matches(it)
+        }
+        val artist = artists.joinToString(", ").ifBlank {
+            credit(fields.firstOrNull())?.takeUnless { it == album }.orEmpty()
+        }
+        val inlineAlbum = credit(fields.getOrNull(1))?.takeUnless { year.matches(it) || it in artists }
+        return artist to (album ?: credit(text(column(2))) ?: inlineAlbum)
+    }
+
     fun items(root: JSONObject): List<JSONObject> = buildList {
         visit(root) { value ->
             val renderer = value.optJSONObject("musicResponsiveListItemRenderer")
@@ -106,8 +174,8 @@ internal object InnertubeMusicSearchParser {
         if (node == null) return ""
         val runs = node.optJSONArray("runs")
         if (runs != null) {
-            return (0 until runs.length()).joinToString("") { runs.optJSONObject(it)?.optString("text").orEmpty() }
+            return (0 until runs.length()).joinToString("") { runs.optJSONObject(it)?.opt("text") as? String ?: "" }
         }
-        return node.optString("simpleText")
+        return node.optNullableString("simpleText").orEmpty()
     }
 }

@@ -8,6 +8,25 @@ import org.junit.Test
 
 class DuplicateDownloadPolicyTest {
     @Test
+    fun replaceCannotRemoveNamesakesByOtherArtistsOrOnOtherAlbums() {
+        val saved = entity("old", "Home").copy(artist = "Nova", album = "Night")
+        val queued = DownloadQueueItem("queued", "other", "Home", "River", DownloadState.QUEUED)
+        val existing = DuplicateDownloadPolicy.existingRecords(listOf(saved), listOf(queued))
+        val candidates = listOf(
+            Track("next", "Home", "Sol"),
+            Track("day", "Home", "Nova", album = "Day"),
+            Track("missing", "Home", "Unknown artist")
+        )
+        val plan = DuplicateDownloadPolicy.resolve(candidates, existing, DuplicateChoice.REPLACE)
+        assertTrue(plan.toRemove.isEmpty())
+        assertEquals(candidates, plan.toDownload)
+        assertTrue(DuplicateDownloadPolicy.findDuplicateTitles(candidates, existing).isEmpty())
+        assertEquals(listOf("Home"), DuplicateDownloadPolicy.findDuplicateTitles(
+            listOf(Track("matching", "Home", " nova ", album = "Night")), existing
+        ))
+    }
+
+    @Test
     fun keepBothGeneratesDistinctStorageIdPreservingSourceUrlAndUniqueTitle() {
         val existingEntity = entity(id = "vid1", title = "Midnight City")
         val existing = DuplicateDownloadPolicy.existingRecords(

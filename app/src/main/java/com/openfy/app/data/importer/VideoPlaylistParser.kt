@@ -1,5 +1,6 @@
 package com.openfy.app.data.importer
 
+import com.openfy.app.data.search.InnertubeMusicSearchParser
 import com.openfy.app.data.search.TrackTitleParser
 import org.json.JSONArray
 import org.json.JSONObject
@@ -28,14 +29,6 @@ object VideoPlaylistParser {
 
     private val DURATION_REGEX = Regex("""^(?:(\d{1,2}):)?(\d{1,2}):(\d{2})$""")
     private val INLINE_DURATION_REGEX = Regex("""\b(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\b""")
-    private val NON_ARTIST_SUBTITLE_TOKENS = setOf(
-        "song",
-        "video",
-        "album",
-        "single",
-        "ep",
-        "explicit"
-    )
     private val SKIPPED_TITLES = setOf(
         "[deleted video]",
         "[private video]",
@@ -154,24 +147,8 @@ object VideoPlaylistParser {
         }
 
         val subtitleText = normalizeSpaces(flexColumnText(flexColumns, 1))
-        val artistFromRuns = extractArtistFromFlexColumn(flexColumns, 1)
-        val (parsedTitle, parsedArtist) = TrackTitleParser.parse(rawTitle)
-        val artist = artistFromRuns
-            .ifBlank { extractArtistFromSubtitle(subtitleText) }
-            .ifBlank { parsedArtist }
-        val finalTitle = if (artistFromRuns.isNotBlank() || extractArtistFromSubtitle(subtitleText).isNotBlank()) {
-            rawTitle
-        } else {
-            parsedTitle.ifBlank { rawTitle }
-        }
-
-        val albumCandidate = normalizeSpaces(flexColumnText(flexColumns, 2))
-        val album = albumCandidate.takeIf {
-            it.isNotBlank() &&
-                !DURATION_REGEX.matches(it) &&
-                !it.contains("plays", ignoreCase = true) &&
-                !it.contains("views", ignoreCase = true)
-        }
+        val (creditedArtist, album) = InnertubeMusicSearchParser.songCredits(flexColumns)
+        val (finalTitle, artist) = TrackTitleParser.parse(rawTitle, creditedArtist)
 
         val fixedDurationText = extractFixedDurationText(item)
         val durationSeconds = parseDurationSeconds(fixedDurationText)
@@ -239,49 +216,6 @@ object VideoPlaylistParser {
             }
         }
         return null
-    }
-
-    private fun extractArtistFromFlexColumn(flex: JSONArray, index: Int): String {
-        val runs = flex.optJSONObject(index)
-            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
-            ?.optJSONObject("text")
-            ?.optJSONArray("runs")
-            ?: return ""
-
-        val explicitArtists = mutableListOf<String>()
-        for (i in 0 until runs.length()) {
-            val run = runs.optJSONObject(i) ?: continue
-            val text = normalizeSpaces(run.optString("text"))
-            if (text.isBlank()) continue
-            val pageType = run.optJSONObject("navigationEndpoint")
-                ?.optJSONObject("browseEndpoint")
-                ?.optJSONObject("browseEndpointContextSupportedConfigs")
-                ?.optJSONObject("browseEndpointContextMusicConfig")
-                ?.optString("pageType")
-                .orEmpty()
-            if (pageType == "MUSIC_PAGE_TYPE_ARTIST" || pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL") {
-                explicitArtists += text
-            }
-        }
-        if (explicitArtists.isNotEmpty()) {
-            return explicitArtists.distinct().joinToString(", ")
-        }
-        return ""
-    }
-
-    private fun extractArtistFromSubtitle(subtitle: String): String {
-        if (subtitle.isBlank()) return ""
-        val parts = subtitle.split('•', '·')
-            .map { normalizeSpaces(it) }
-            .filter { token ->
-                token.isNotBlank() &&
-                    token.lowercase(Locale.ROOT) !in NON_ARTIST_SUBTITLE_TOKENS &&
-                    !DURATION_REGEX.matches(token) &&
-                    !token.matches(Regex("""^\d{4}$""")) &&
-                    !token.contains("views", ignoreCase = true) &&
-                    !token.contains("plays", ignoreCase = true)
-            }
-        return parts.firstOrNull().orEmpty()
     }
 
     private fun extractFixedDurationText(item: JSONObject): String {

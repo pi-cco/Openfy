@@ -44,8 +44,8 @@ android {
         applicationId = "com.openfy.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "1.0.7"
+        versionCode = 10
+        versionName = "1.1.0"
 
         buildConfigField("String", "GITHUB_OWNER", "\"pi-cco\"")
         buildConfigField("String", "GITHUB_REPO", "\"Openfy\"")

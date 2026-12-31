@@ -38,10 +38,15 @@ import com.openfy.app.data.importer.LibraryMigrationPlan
 import com.openfy.app.data.importer.UrlImportOutcome
 import com.openfy.app.data.legal.LegalNoticePolicy
 import com.openfy.app.data.support.StarPromptPolicy
+import com.openfy.app.data.library.LibraryGroupingPolicy
 import com.openfy.app.data.library.LibrarySortOrder
 import com.openfy.app.data.lyrics.LyricsCacheStore
 import com.openfy.app.data.lyrics.LyricsRepository
 import com.openfy.app.data.metadata.MetadataEnricher
+import com.openfy.app.data.metadata.LibraryMetadataRepair
+import com.openfy.app.data.metadata.LibraryMetadataPolicy
+import com.openfy.app.data.model.inCollection
+import androidx.room.withTransaction
 import com.openfy.app.data.model.CollectionKind
 import com.openfy.app.data.model.DataSaverMode
 import com.openfy.app.data.model.DownloadNetworkMode
@@ -107,7 +112,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     data class LibraryGroup(
         val name: String,
         val artwork: String?,
-        val tracks: List<DownloadedTrackEntity>
+        val tracks: List<DownloadedTrackEntity>,
+        val key: String = name,
+        val albumArtist: String = ""
     )
 
     data class DuplicatePrompt(
@@ -133,6 +140,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val favoriteDao = db.favoriteTrackDao()
     private val playlistDao = db.playlistDao()
     private val searchProvider: SearchProvider = InnertubeSearchProvider()
+    internal val metadataRepair = LibraryMetadataRepair(db)
     private val artistArtworkRepository = ArtistArtworkRepository(app.filesDir, searchProvider)
     private val artistAlbumCatalogStore = ArtistAlbumCatalogStore(
         app.getSharedPreferences("artist_album_catalog", Context.MODE_PRIVATE)
@@ -303,22 +311,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val downloadQueue: StateFlow<List<DownloadQueueItem>> = DownloadQueueManager.queue
 
     val artists: Flow<List<LibraryGroup>> = library.map { list ->
-        list.groupBy { it.artist.trim().ifBlank { "Unknown artist" }.lowercase(Locale.ROOT) }
+        list.groupBy { LibraryGroupingPolicy.artistKey(it.artist) }
             .values
             .map { tracks ->
-                val name = tracks.firstOrNull { it.artist.isNotBlank() }?.artist?.trim() ?: "Unknown artist"
+                val name = LibraryGroupingPolicy.artistName(tracks.first().artist)
                 LibraryGroup(name, tracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl, tracks.sortedByDescending { it.addedAt })
             }
             .sortedBy { it.name.lowercase(Locale.ROOT) }
     }
     val albums: Flow<List<LibraryGroup>> = library.map { list ->
-        list.groupBy { it.album.trim().ifBlank { "Unknown album" }.lowercase(Locale.ROOT) }
-            .values
-            .map { tracks ->
-                val name = tracks.firstOrNull { it.album.isNotBlank() }?.album?.trim() ?: "Unknown album"
-                LibraryGroup(name, tracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl, tracks.sortedByDescending { it.addedAt })
+        list.groupBy(LibraryGroupingPolicy::albumKey)
+            .map { (key, tracks) ->
+                LibraryGroup(
+                    name = LibraryGroupingPolicy.albumName(tracks.first().album),
+                    artwork = tracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
+                    tracks = tracks.sortedByDescending { it.addedAt },
+                    key = "album:$key",
+                    albumArtist = LibraryGroupingPolicy.albumArtist(tracks.first())
+                )
             }
-            .sortedBy { it.name.lowercase(Locale.ROOT) }
+            .sortedWith(compareBy({ it.name.lowercase(Locale.ROOT) }, { it.albumArtist.lowercase(Locale.ROOT) }))
     }
     val genres: Flow<List<LibraryGroup>> = library.map { list ->
         list.groupBy { it.genre.trim().ifBlank { "Uncategorized" }.lowercase(Locale.ROOT) }
@@ -366,7 +378,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var radioSession: RadioSession? = null
 
     private fun trackAlbum(track: Track): String =
-        track.album?.takeIf { it.isNotBlank() } ?: "Uncategorized"
+        LibraryGroupingPolicy.albumKey(track.artist, track.album)
 
     private fun resetGlobalShuffle() {
         globalShufflePrepJob?.cancel()
@@ -1442,7 +1454,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         collectionLoadJob = viewModelScope.launch {
             try {
                 val cached = withContext(Dispatchers.IO) {
-                    collectionTrackMetadataStore.load(collection.id)
+                    cachedCollection(collection)
                 }
                 if (_openCollection.value?.id == collection.id && cached != null) {
                     _collectionTracks.value = cached.tracks
@@ -1460,11 +1472,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun cachedCollection(collection: SearchCollection): CollectionTrackSnapshot? {
+        val snapshot = collectionTrackMetadataStore.load(collection.id) ?: return null
+        return snapshot.copy(tracks = snapshot.tracks.map { LibraryMetadataPolicy.clean(it).inCollection(collection) })
+    }
+
     private suspend fun loadCollectionTracks(
         collection: SearchCollection,
         cachedSnapshot: CollectionTrackSnapshot? = null
     ): List<Track> = withContext(Dispatchers.IO) {
-        val cached = cachedSnapshot ?: collectionTrackMetadataStore.load(collection.id)
+        val cached = cachedSnapshot ?: cachedCollection(collection)
         if (!collectionTrackMetadataStore.shouldRefresh(cached, System.currentTimeMillis())) {
             return@withContext cached?.tracks.orEmpty()
         }
@@ -1635,31 +1652,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun playAlbum(albumName: String, shuffle: Boolean = false, startTrackId: String? = null) {
-        val request = playbackRequestGate.begin()
-        playRequestJob?.cancel()
-        playRequestJob = viewModelScope.launch {
-            try {
-                val tracks = withContext(Dispatchers.IO) { dao.allOnce().filter { it.album == albumName }.map { it.toTrack() } }
-                startMixedWithStart(request, tracks, shuffle, startTrackId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                playbackRequestGate.runIfLatest(request) {
-                    _messageIsError.value = true
-                    _message.value = e.message ?: "Could not play album"
-                }
-            }
-        }
-    }
-
     fun playArtist(artistName: String, shuffle: Boolean = false, startTrackId: String? = null) {
         val request = playbackRequestGate.begin()
         playRequestJob?.cancel()
         playRequestJob = viewModelScope.launch {
             try {
                 val tracks = withContext(Dispatchers.IO) {
-                    dao.allOnce().filter { it.artist.equals(artistName, ignoreCase = true) }.map { it.toTrack() }
+                    val artistKey = LibraryGroupingPolicy.artistKey(artistName)
+                    dao.allOnce().filter { LibraryGroupingPolicy.artistKey(it.artist) == artistKey }.map { it.toTrack() }
                 }
                 val ordered = buildRadioOrder(tracks, startTrackId, shuffle)
                 if (ordered.tracks.isEmpty()) return@launch
@@ -1695,8 +1695,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playRequestJob = viewModelScope.launch {
             try {
                 val tracks = withContext(Dispatchers.IO) {
+                    val artistKey = LibraryGroupingPolicy.artistKey(artistName)
+                    val albumKey = LibraryGroupingPolicy.albumKey(artistName, albumName)
                     dao.allOnce()
-                        .filter { it.artist.equals(artistName, ignoreCase = true) && it.album.ifBlank { "Uncategorized" } == albumName }
+                        .filter { LibraryGroupingPolicy.artistKey(it.artist) == artistKey && LibraryGroupingPolicy.albumKey(it) == albumKey }
                         .map { it.toTrack() }
                 }
                 startMixedWithStart(request, tracks, shuffle, startTrackId)
@@ -2124,7 +2126,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     containers += tracks
                 }
             }
-            locals.groupBy { it.album }.values.forEach { group ->
+            locals.groupBy(LibraryGroupingPolicy::albumKey).values.forEach { group ->
                 val tracks = group.map { it.toTrack() }
                 if (scope == RecommendationScope.SAME_COLLECTION) {
                     if (tracks.any { it.id == current.id }) containers += tracks
@@ -2132,7 +2134,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     containers += tracks
                 }
             }
-            locals.groupBy { it.artist }.values.forEach { group ->
+            locals.groupBy { LibraryGroupingPolicy.artistKey(it.artist) }.values.forEach { group ->
                 val tracks = group.map { it.toTrack() }
                 if (scope == RecommendationScope.SAME_COLLECTION) {
                     if (tracks.any { it.id == current.id }) containers += tracks
@@ -2227,7 +2229,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun loadAlbumCatalogTracks(artistName: String, albumTitle: String, fallbackArtwork: String? = null) {
         val cleanArtist = artistName.trim()
         val cleanAlbum = albumTitle.trim()
-        if (cleanArtist.isBlank() || cleanAlbum.isBlank() || cleanAlbum.equals("Uncategorized", ignoreCase = true)) {
+        if (HomeFeedPolicy.isPlaceholderName(cleanArtist) || HomeFeedPolicy.isPlaceholderName(cleanAlbum)) {
             return
         }
         val key = AlbumTrackMergePolicy.albumKey(cleanArtist, cleanAlbum)
@@ -2244,7 +2246,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (matchingAlbum != null) {
                     val cachedTracks = withContext(Dispatchers.IO) {
-                        collectionTrackMetadataStore.load(matchingAlbum!!.id)
+                        cachedCollection(matchingAlbum!!)
                     }
                     if (cachedTracks != null && cachedTracks.tracks.isNotEmpty()) {
                         _albumCatalogTracks.value = _albumCatalogTracks.value + (key to cachedTracks.tracks)
@@ -2523,11 +2525,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _message.value = "Deleted \"${track.displayTitle}\" from device"
         }
     }
-    fun setAlbum(id: String, album: String) {
-        viewModelScope.launch { withContext(Dispatchers.IO) { dao.setAlbum(id, album.trim().ifBlank { "Uncategorized" }) } }
-    }
-    fun setGenre(id: String, genre: String) {
-        viewModelScope.launch { withContext(Dispatchers.IO) { dao.setGenre(id, genre.trim().ifBlank { "Uncategorized" }) } }
+    fun saveTrackDetails(track: DownloadedTrackEntity) {
+        viewModelScope.launch {
+            val updated = db.withTransaction {
+                if (dao.find(track.id) == null) return@withTransaction false
+                db.libraryMetadataDao().updateCredit(track.toTrack())
+                dao.setGenre(track.id, track.genre)
+                true
+            }
+            if (updated) PlayerController.refreshCredits(listOf(track.toTrack()))
+        }
     }
 
     // ---------------- Playlists ----------------
@@ -2591,6 +2598,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             trackId = track.id,
                             title = track.displayTitle,
                             artist = track.displayArtist,
+                            album = track.album,
                             durationSeconds = track.durationSeconds,
                             thumbnailUrl = track.thumbnailUrl,
                             sourceUrl = track.sourceUrl,
@@ -2615,6 +2623,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             trackId = track.id,
                             title = track.displayTitle,
                             artist = track.displayArtist,
+                            album = track.album,
                             durationSeconds = track.durationSeconds,
                             thumbnailUrl = track.thumbnailUrl,
                             sourceUrl = track.sourceUrl,
@@ -3013,7 +3022,7 @@ internal fun FavoriteTrackEntity.toTrack() = Track(
     thumbnailUrl = thumbnailUrl,
     sourceUrl = sourceUrl,
     localPath = null,
-    album = null,
+    album = album,
     genre = null
 )
 
@@ -3025,12 +3034,13 @@ internal fun PlaylistTrackEntity.toTrack() = Track(
     thumbnailUrl = thumbnailUrl,
     sourceUrl = sourceUrl,
     localPath = localPath,
-    album = null,
+    album = album,
     genre = null
 )
 
 internal fun Track.toFavoriteEntity() = FavoriteTrackEntity(
     id = id,
+    album = album,
     title = displayTitle,
     artist = displayArtist,
     durationSeconds = durationSeconds,
