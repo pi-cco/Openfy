@@ -34,6 +34,20 @@ class LibraryMetadataPolicyTest {
         val otherAlbum = saved.copy(album = "Day")
         assertEquals(saved, LibraryMetadataPolicy.suggest(saved, listOf(credit), listOf(saved, swapped)))
         assertNull(LibraryMetadataPolicy.suggest(saved, listOf(credit), listOf(saved, otherAlbum)))
+        assertEquals(
+            saved.copy(album = null),
+            LibraryMetadataPolicy.suggest(swapped, listOf(credit), listOf(swapped, otherAlbum))
+        )
         assertEquals(otherAlbum, LibraryMetadataPolicy.suggest(saved, listOf(credit.copy(album = "Day"))))
+    }
+
+    @Test
+    fun keptCopiesUseOriginalSourceCreditsWithoutLosingTheirStorageIdOrNumber() {
+        val copy = saved.copy(id = "video000001#dup_1", title = "Home (2)", artist = "Unknown artist")
+        val verified = Track("video000001", "Home", "Nova", album = "Night")
+        assertEquals(copy.copy(artist = "Nova"), LibraryMetadataPolicy.suggest(copy, listOf(verified)))
+        assertNull(LibraryMetadataPolicy.suggest(copy, listOf(verified.copy(id = "video000002"))))
+        val full = verified.copy(title = "Home (2)")
+        assertEquals(copy.copy(artist = "Nova"), LibraryMetadataPolicy.suggest(copy, listOf(full)))
     }
 }

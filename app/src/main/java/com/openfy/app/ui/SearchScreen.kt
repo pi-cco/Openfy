@@ -2,7 +2,6 @@
 
 package com.openfy.app.ui
 
-import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -47,6 +46,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
@@ -71,8 +71,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
@@ -92,7 +90,6 @@ import com.openfy.app.player.PlayerController
 @Composable
 fun SearchScreen(vm: AppViewModel, nav: NavController) {
     val focusManager = LocalFocusManager.current
-    val searchFocusRequester = remember { FocusRequester() }
     val query by vm.query.collectAsState()
     val items by vm.items.collectAsState()
     val selected by vm.selected.collectAsState()
@@ -156,13 +153,6 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
 
     LaunchedEffect(Unit) { vm.refreshProviders() }
 
-    val focusRequests by vm.searchFocusRequests.collectAsState()
-    LaunchedEffect(focusRequests) {
-        if (focusRequests > 0) {
-            runCatching { searchFocusRequester.requestFocus() }
-        }
-    }
-
     OpenfyAmbientBackground(accent = Color(0xFF157A56), accentAlpha = 0.16f) {
         Column(
             modifier = Modifier
@@ -208,7 +198,6 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
                 },
                 onFocusChanged = { searchFocused = it },
                 showSubmitButton = true,
-                fieldModifier = Modifier.focusRequester(searchFocusRequester),
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
             )
 
@@ -528,9 +517,7 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
                                                         item = item,
                                                         onOpen = {
                                                             if (item.kind == SearchItemKind.ARTIST) {
-                                                                if (item.title.isNotBlank()) {
-                                                                    nav.navigate("artist/${Uri.encode(item.title)}")
-                                                                }
+                                                                nav.openArtist(item.title)
                                                             } else {
                                                                 item.collection?.let(vm::showCollection)
                                                             }
@@ -713,6 +700,7 @@ fun SearchScreen(vm: AppViewModel, nav: NavController) {
             artworkUrl = activeOption.thumbnailUrl,
             actions = buildList {
                 add(SheetAction("Play now", Icons.Rounded.PlayArrow) { vm.play(track) })
+                add(SheetAction("Start song radio", Icons.Rounded.Headphones) { vm.startSongRadio(track) })
                 add(SheetAction("Play next", Icons.AutoMirrored.Rounded.QueueMusic) { vm.playNextInQueue(track) })
                 add(SheetAction("Add to queue", Icons.AutoMirrored.Rounded.PlaylistPlay) { vm.enqueueTrack(track) })
                 add(SheetAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd) { playlistTarget = track })

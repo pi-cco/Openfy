@@ -24,19 +24,24 @@ interface LibraryMetadataDao {
     @Query("UPDATE playlist_tracks SET album = :album WHERE trackId = :id AND (album IS NULL OR album IN ('', 'Uncategorized'))")
     suspend fun fillPlaylistAlbum(id: String, album: String)
 
-    @Query("UPDATE downloaded_tracks SET title = :title, artist = :artist, album = :album WHERE id = :id")
-    suspend fun updateDownload(id: String, title: String, artist: String, album: String)
+    @Query("UPDATE downloaded_tracks SET title = COALESCE(:title, title), artist = COALESCE(:artist, artist), " +
+        "album = CASE WHEN :changeAlbum THEN COALESCE(:album, 'Uncategorized') ELSE album END WHERE id = :id")
+    suspend fun updateDownload(id: String, title: String?, artist: String?, album: String?, changeAlbum: Boolean)
 
-    @Query("UPDATE favorite_tracks SET title = :title, artist = :artist, album = :album WHERE id = :id")
-    suspend fun updateFavorite(id: String, title: String, artist: String, album: String?)
+    @Query("UPDATE favorite_tracks SET title = COALESCE(:title, title), artist = COALESCE(:artist, artist), " +
+        "album = CASE WHEN :changeAlbum THEN :album ELSE album END WHERE id = :id")
+    suspend fun updateFavorite(id: String, title: String?, artist: String?, album: String?, changeAlbum: Boolean)
 
-    @Query("UPDATE playlist_tracks SET title = :title, artist = :artist, album = :album WHERE trackId = :id")
-    suspend fun updatePlaylists(id: String, title: String, artist: String, album: String?)
+    @Query("UPDATE playlist_tracks SET title = COALESCE(:title, title), artist = COALESCE(:artist, artist), " +
+        "album = CASE WHEN :changeAlbum THEN :album ELSE album END WHERE trackId = :id")
+    suspend fun updatePlaylists(id: String, title: String?, artist: String?, album: String?, changeAlbum: Boolean)
 
     @Transaction
-    suspend fun updateCredit(track: Track) {
-        updateDownload(track.id, track.title, track.artist, track.album ?: "Uncategorized")
-        updateFavorite(track.id, track.title, track.artist, track.album)
-        updatePlaylists(track.id, track.title, track.artist, track.album)
+    suspend fun updateCredit(track: Track, changeCredit: Boolean = true, changeAlbum: Boolean = true) {
+        val title = track.title.takeIf { changeCredit }
+        val artist = track.artist.takeIf { changeCredit }
+        updateDownload(track.id, title, artist, track.album, changeAlbum)
+        updateFavorite(track.id, title, artist, track.album, changeAlbum)
+        updatePlaylists(track.id, title, artist, track.album, changeAlbum)
     }
 }

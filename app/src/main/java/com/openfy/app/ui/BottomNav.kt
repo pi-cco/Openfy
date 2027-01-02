@@ -6,7 +6,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -47,29 +48,28 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.navigation.NavController
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import com.openfy.app.R
 
 private data class NavDestination(
-    val route: String,
+    val section: AppSection,
     val labelRes: Int,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 )
 
 private val bottomDestinations = listOf(
-    NavDestination("home", R.string.nav_home, Icons.Rounded.Home, Icons.Outlined.Home),
-    NavDestination("search", R.string.nav_search, Icons.Rounded.Search, Icons.Outlined.Search),
-    NavDestination("library", R.string.nav_library, Icons.Rounded.LibraryMusic, Icons.Outlined.LibraryMusic),
-    NavDestination("favourites", R.string.nav_favourites, Icons.Rounded.Favorite, Icons.Outlined.FavoriteBorder)
+    NavDestination(AppSection.HOME, R.string.nav_home, Icons.Rounded.Home, Icons.Outlined.Home),
+    NavDestination(AppSection.SEARCH, R.string.nav_search, Icons.Rounded.Search, Icons.Outlined.Search),
+    NavDestination(AppSection.LIBRARY, R.string.nav_library, Icons.Rounded.LibraryMusic, Icons.Outlined.LibraryMusic),
+    NavDestination(AppSection.FAVOURITES, R.string.nav_favourites, Icons.Rounded.Favorite, Icons.Outlined.FavoriteBorder)
 )
 
 @Composable
-fun BottomNav(nav: NavController, current: String, onSearchReselect: () -> Unit = {}) {
+internal fun BottomNav(current: AppSection?, onSelect: (AppSection) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .selectableGroup()
             .navigationBarsPadding()
             .height(60.dp)
             .padding(horizontal = 8.dp),
@@ -77,14 +77,14 @@ fun BottomNav(nav: NavController, current: String, onSearchReselect: () -> Unit 
         verticalAlignment = Alignment.CenterVertically
     ) {
         bottomDestinations.forEach { dest ->
-            val selected = current == dest.route
+            val selected = current == dest.section
             val label = stringResource(dest.labelRes)
             val interactionSource = remember { MutableInteractionSource() }
             val pressed by interactionSource.collectIsPressedAsState()
             val tint by animateColorAsState(
                 targetValue = if (selected) Color.White else OpenfyColors.TextSecondary.copy(alpha = 0.72f),
                 animationSpec = tween(durationMillis = 180),
-                label = "nav-tint-${dest.route}"
+                label = "nav-tint-${dest.section.route}"
             )
             val iconScale by animateFloatAsState(
                 targetValue = when {
@@ -96,42 +96,31 @@ fun BottomNav(nav: NavController, current: String, onSearchReselect: () -> Unit 
                     dampingRatio = Spring.DampingRatioMediumBouncy,
                     stiffness = Spring.StiffnessMedium
                 ),
-                label = "nav-scale-${dest.route}"
+                label = "nav-scale-${dest.section.route}"
             )
             val dotScale by animateFloatAsState(
                 targetValue = if (selected) 1f else 0f,
                 animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-                label = "nav-dot-${dest.route}"
+                label = "nav-dot-${dest.section.route}"
             )
 
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .clickable(
+                    .selectable(
+                        selected = selected,
                         interactionSource = interactionSource,
                         indication = null,
                         role = Role.Tab,
-                        onClick = {
-                            if (dest.route == "search" && current == "search") {
-                                onSearchReselect()
-                            } else if (current != dest.route) {
-                                nav.navigate(dest.route) {
-                                    popUpTo(nav.graph.findStartDestination().id) {
-                                        saveState = true
-                                    }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            }
-                        }
+                        onClick = { onSelect(dest.section) }
                     ),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
                 Icon(
                     imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                    contentDescription = label,
+                    contentDescription = null,
                     tint = tint,
                     modifier = Modifier
                         .size(25.dp)

@@ -9,10 +9,13 @@ import com.openfy.app.data.db.FavoriteTrackEntity
 import com.openfy.app.data.db.PlaylistDao
 import com.openfy.app.data.db.PlaylistEntity
 import com.openfy.app.data.db.PlaylistTrackEntity
+import com.openfy.app.data.library.LocalTrackMatchPolicy
+import com.openfy.app.data.model.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 
 /**
@@ -345,20 +348,12 @@ class PlaylistImportRepository(
 
     private data class LocalLibraryIndex(
         val byId: Map<String, DownloadedTrackEntity>,
-        val byNormalizedKey: Map<String, DownloadedTrackEntity>
+        val matcher: LocalTrackMatchPolicy
     )
 
     private fun buildLocalLibraryIndex(tracks: List<DownloadedTrackEntity>): LocalLibraryIndex {
-        val byId = HashMap<String, DownloadedTrackEntity>(tracks.size)
-        val byNormKey = HashMap<String, DownloadedTrackEntity>(tracks.size)
-        for (track in tracks) {
-            byId[track.id] = track
-            val normKey = ImportedTrackMatchPolicy.normalizeKey(track.artist, track.title)
-            if (normKey.isNotEmpty() && normKey !in byNormKey) {
-                byNormKey[normKey] = track
-            }
-        }
-        return LocalLibraryIndex(byId, byNormKey)
+        val available = tracks.filter { it.localPath.isNotBlank() && File(it.localPath).isFile }
+        return LocalLibraryIndex(available.associateBy { it.id }, LocalTrackMatchPolicy(available))
     }
 
     private data class ResolvedTrackIdentity(
@@ -377,21 +372,20 @@ class PlaylistImportRepository(
         val extId = track.externalId?.trim()?.takeIf { it.isNotEmpty() }
         val isYouTube = track.source == ImportSource.VIDEO_PLAYLIST || track.source == ImportSource.VIDEO_MUSIC_PLAYLIST
 
-        // 1. Direct ID match in local library (e.g., already downloaded YouTube video)
-        val localById = if (isYouTube && extId != null) localIndex.byId[extId] else null
-
-        // 2. Normalized (artist, title) match in local library
-        val normKey = ImportedTrackMatchPolicy.normalizeKey(track.artist, track.title)
-        val localByNorm = localById
-            ?: normKey.takeIf { it.isNotEmpty() }?.let { localIndex.byNormalizedKey[it] }
-
-        if (localByNorm != null) {
+        val local = localIndex.matcher.match(Track(
+            id = if (isYouTube) extId.orEmpty() else "",
+            title = track.title,
+            artist = track.artist,
+            durationSeconds = track.durationSeconds,
+            album = track.album
+        ))
+        if (local != null) {
             return ResolvedTrackIdentity(
-                trackId = localByNorm.id,
+                trackId = local.id,
                 sourceUrl = track.sourceUrl?.takeIf { isYouTube },
-                thumbnailUrl = localByNorm.thumbnailUrl ?: track.thumbnailUrl,
-                durationSeconds = localByNorm.durationSeconds.takeIf { it > 0L } ?: track.durationSeconds,
-                localPath = localByNorm.localPath,
+                thumbnailUrl = local.thumbnailUrl ?: track.thumbnailUrl,
+                durationSeconds = local.durationSeconds.takeIf { it > 0L } ?: track.durationSeconds,
+                localPath = local.localPath,
                 matchedLocal = true
             )
         }
@@ -421,6 +415,7 @@ class PlaylistImportRepository(
         }
 
         // 5. Local / CSV / M3U track without external ID (deterministic deferred ID)
+        val normKey = ImportedTrackMatchPolicy.normalizeKey(track.artist, track.title)
         val hashSeed = normKey.ifBlank { "${track.artist}|${track.title}|${track.durationSeconds}" }
         val impId = "${DeferredTrackResolutionPolicy.PREFIX_IMPORTED_TRACK}${sha256Hex(hashSeed).take(16)}"
         return ResolvedTrackIdentity(

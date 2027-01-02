@@ -486,11 +486,17 @@ object PlayerController {
         resetHistory()
     }
 
-    fun refreshCredits(changes: List<Track>) {
+    fun refreshCredits(changes: List<Track>, creditIds: Set<String>? = null, albumIds: Set<String>? = null) {
         val byId = changes.associateBy { it.id }
         fun refresh(old: Track): Track {
             val new = byId[old.id] ?: return old
-            return old.copy(title = new.title, artist = new.artist, album = new.album, genre = new.genre ?: old.genre)
+            val replaceCredit = creditIds == null || old.id in creditIds
+            return old.copy(
+                title = if (replaceCredit) new.title else old.title,
+                artist = if (replaceCredit) new.artist else old.artist,
+                album = if (albumIds == null || old.id in albumIds) new.album else old.album,
+                genre = new.genre ?: old.genre
+            )
         }
         queue = queue.map(::refresh)
         _queue.value = queue

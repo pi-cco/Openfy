@@ -233,10 +233,11 @@ class AlbumTrackMergePolicyTest {
     }
 
     @Test
-    fun albumKeyNormalizesDiacriticsPunctuationAndCase() {
+    fun albumCatalogUsesTheSameIdentityAsLibraryGroups() {
         val first = AlbumTrackMergePolicy.albumKey("Beyoncé", "Café-Rock")
-        val second = AlbumTrackMergePolicy.albumKey("beyonce", "cafe rock")
-        assertEquals(first, second)
-        assertFalse(first.isEmpty())
+        assertEquals(first, AlbumTrackMergePolicy.albumKey("  BEYONCÉ", "CAFÉ-ROCK "))
+        assertFalse(first == AlbumTrackMergePolicy.albumKey("Beyonce", "Café-Rock"))
+        assertFalse(first == AlbumTrackMergePolicy.albumKey("Beyoncé", "Cafe Rock"))
+        assertFalse(AlbumTrackMergePolicy.albumKey("|", "A") == AlbumTrackMergePolicy.albumKey("A", "|"))
     }
 }

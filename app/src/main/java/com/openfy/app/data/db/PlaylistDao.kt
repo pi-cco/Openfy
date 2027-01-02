@@ -39,6 +39,13 @@ interface PlaylistDao {
     @Query("SELECT * FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY position, trackId")
     suspend fun tracksOnce(playlistId: String): List<PlaylistTrackEntity>
 
+    @Query(
+        "SELECT * FROM playlist_tracks WHERE playlistId IN " +
+            "(SELECT playlistId FROM playlist_tracks WHERE trackId = :seedId) AND trackId != :seedId " +
+            "ORDER BY position, playlistId, trackId LIMIT 400"
+    )
+    suspend fun tracksSharingPlaylist(seedId: String): List<PlaylistTrackEntity>
+
     @Query("SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlistId = :playlistId")
     suspend fun nextPosition(playlistId: String): Int
 

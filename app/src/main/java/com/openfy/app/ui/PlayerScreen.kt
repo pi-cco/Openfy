@@ -2,7 +2,6 @@
 
 package com.openfy.app.ui
 
-import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -58,6 +57,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -482,7 +482,7 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
                                 .clip(RoundedCornerShape(6.dp))
                                 .clickable {
                                     if (current.displayArtist != "Unknown artist") {
-                                        nav.navigate("artist/${Uri.encode(current.displayArtist)}")
+                                        nav.openArtist(current.displayArtist)
                                     }
                                 }
                         )
@@ -870,6 +870,7 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
             artworkUrl = artworkUrl,
             actions = buildList {
                 if (current != null) {
+                    add(SheetAction("Start song radio", Icons.Rounded.Headphones) { vm.startSongRadio(current) })
                     add(SheetAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd) { showAddToPlaylist = true })
                     add(SheetAction("Add to queue", Icons.AutoMirrored.Rounded.PlaylistPlay) { vm.enqueueTrack(current) })
                     if (current.sourceUrl != null && current.localPath == null) {
@@ -877,7 +878,7 @@ fun PlayerScreen(nav: NavController, vm: AppViewModel) {
                     }
                     if (current.displayArtist != "Unknown artist") {
                         add(SheetAction("Go to artist", Icons.Rounded.Person) {
-                            nav.navigate("artist/${Uri.encode(current.displayArtist)}")
+                            nav.openArtist(current.displayArtist)
                         })
                     }
                 }

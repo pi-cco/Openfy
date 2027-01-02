@@ -18,9 +18,13 @@ import java.util.concurrent.TimeUnit
 internal object SourceCredits {
     const val BATCH_SIZE = 40
     private val sourceId = Regex("[A-Za-z0-9_-]{11}")
+    private val keptCopy = Regex("([A-Za-z0-9_-]{11})#dup_[1-9][0-9]*")
     private val client = OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build()
 
     fun supports(id: String) = sourceId.matches(id)
+
+    fun sourceIdFor(storageId: String): String? =
+        storageId.takeIf(::supports) ?: keptCopy.matchEntire(storageId)?.groupValues?.get(1)
 
     suspend fun fetch(ids: List<String>): List<Track> = withContext(Dispatchers.IO) {
         require(ids.size <= BATCH_SIZE && ids.all(::supports))

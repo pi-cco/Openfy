@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -626,6 +627,7 @@ private fun LikedSongsDetail(
                 add(SheetAction("Play now", Icons.Rounded.PlayArrow) {
                     if (isDownloaded && downloaded != null) vm.playLibrary(listOf(downloaded)) else vm.play(track)
                 })
+                add(SheetAction("Start song radio", Icons.Rounded.Headphones) { vm.startSongRadio(track) })
                 add(SheetAction("Play next", Icons.AutoMirrored.Rounded.QueueMusic) { vm.playNextInQueue(track) })
                 add(SheetAction("Add to queue", Icons.AutoMirrored.Rounded.PlaylistPlay) { vm.enqueueTrack(track) })
                 add(SheetAction("Add to playlist", Icons.AutoMirrored.Rounded.PlaylistAdd) { addTarget = track })
@@ -923,6 +925,7 @@ private fun PlaylistDetail(
             artworkUrl = item.thumbnailUrl,
             actions = buildList {
                 add(SheetAction("Play now", Icons.Rounded.PlayArrow) { vm.playPlaylist(playlist.id, startTrackId = item.trackId) })
+                add(SheetAction("Start song radio", Icons.Rounded.Headphones) { vm.startSongRadio(track) })
                 add(SheetAction("Play next", Icons.AutoMirrored.Rounded.QueueMusic) { vm.playNextInQueue(track) })
                 add(SheetAction("Add to queue", Icons.AutoMirrored.Rounded.PlaylistPlay) { vm.enqueueTrack(track) })
                 if (canReorder && index > 0) {

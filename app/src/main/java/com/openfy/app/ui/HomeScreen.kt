@@ -2,7 +2,6 @@
 
 package com.openfy.app.ui
 
-import android.net.Uri
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -93,6 +92,7 @@ import com.openfy.app.data.model.DownloadState
 import com.openfy.app.data.model.SearchCollection
 import com.openfy.app.data.model.Track
 import com.openfy.app.player.PlayerController
+import com.openfy.app.player.SongRadioPolicy
 import java.io.File
 import java.util.Calendar
 import java.util.Locale
@@ -145,12 +145,12 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
 
     val openCardTarget: (HomeCard) -> Unit = { card ->
         when (card.kind) {
-            HomeKind.ARTIST -> if (card.title.isNotBlank()) nav.navigate("artist/${Uri.encode(card.title)}")
+            HomeKind.ARTIST -> nav.openArtist(card.title)
             HomeKind.PLAYLIST -> {
                 val id = card.playlistId
-                if (!id.isNullOrBlank()) nav.navigate("favourites/$id") else openCard = card
+                if (!id.isNullOrBlank()) nav.openPlaylist(id) else openCard = card
             }
-            HomeKind.LIKED -> nav.navigate("favourites")
+            HomeKind.LIKED -> nav.openSectionRoot(AppSection.FAVOURITES)
             else -> openCard = card
         }
     }
@@ -263,6 +263,18 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
         val topAlbums = albums.take(8)
         (topArtists + topAlbums).distinctBy { it.key }.take(10)
     }
+    val songRadios = remember(tracks, favoriteIds) {
+        SongRadioPolicy.recommendedSeeds(tracks, favoriteIds).map { seed ->
+            HomeCard(
+                key = "song-radio:${seed.id}",
+                title = seed.title,
+                subtitle = UiTextPolicy.collectionSubtitle("Song radio", seed.artist),
+                artwork = seed.thumbnailUrl,
+                kind = HomeKind.SONG_RADIO,
+                tracks = listOf(seed)
+            )
+        }
+    }
 
     val ambientSeed = currentTrack?.thumbnailUrl ?: quickCards.firstOrNull()?.artwork
     val ambientAccent = rememberArtworkAccentColor(ambientSeed, fallback = OpenfyColors.PrimaryAccent)
@@ -277,7 +289,7 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
                     title = "Ready to listen?",
                     subtitle = "Search online to stream instantly or save your favourite tracks for offline playback.",
                     actionLabel = "Explore music",
-                    onAction = { nav.navigate("search") { launchSingleTop = true } },
+                    onAction = { nav.openSectionRoot(AppSection.SEARCH) },
                     modifier = Modifier.padding(bottom = bottomPadding)
                 )
             }
@@ -435,6 +447,19 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
                         }
                     }
 
+                    if (songRadios.isNotEmpty()) {
+                        item(key = "song-radio-shelf") {
+                            HomeCardShelf(
+                                title = "Song radios for you",
+                                cards = songRadios,
+                                keyPrefix = "song-radio",
+                                vm = vm,
+                                onOpen = { playHomeCard(it, vm) },
+                                onPlay = { playHomeCard(it, vm) }
+                            )
+                        }
+                    }
+
                     if (recommended.isNotEmpty() && activeFilter == HomeFilter.ALL) {
                         item(key = "recommended-shelf") {
                             HomeCardShelf(
@@ -489,6 +514,7 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
 
                     val shelfCount = listOf(
                         topPlayedTracks.isNotEmpty(),
+                        songRadios.isNotEmpty(),
                         recommended.isNotEmpty(),
                         recentCollections.isNotEmpty(),
                         artists.isNotEmpty(),
@@ -520,7 +546,7 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
                                                 paletteIndex = paletteIdx,
                                                 onClick = {
                                                     vm.searchFromHistory(mood)
-                                                    nav.navigate("search") { launchSingleTop = true }
+                                                    nav.openSectionRoot(AppSection.SEARCH)
                                                 },
                                                 modifier = Modifier.weight(1f)
                                             )
@@ -640,7 +666,7 @@ private fun HomeCardShelf(
     }
 }
 
-private enum class HomeKind { ALBUM, ARTIST, PLAYLIST, LIKED, GENRE }
+private enum class HomeKind { ALBUM, ARTIST, PLAYLIST, LIKED, GENRE, SONG_RADIO }
 
 private data class HomeCard(
     val key: String,
@@ -1009,6 +1035,7 @@ private fun playHomeCard(card: HomeCard, vm: AppViewModel) {
         HomeKind.LIKED -> vm.playFavorites(shuffle = vm.currentShuffleMode())
         HomeKind.ARTIST -> if (card.tracks.isNotEmpty()) vm.playArtist(card.title, shuffle = vm.currentShuffleMode())
         HomeKind.GENRE -> if (card.tracks.isNotEmpty()) vm.playGenre(card.title, shuffle = true)
+        HomeKind.SONG_RADIO -> card.tracks.firstOrNull()?.let { vm.startSongRadio(it.toTrack()) }
         HomeKind.ALBUM -> {
             val tracks = card.tracks.map { it.toTrack() }
             if (tracks.isNotEmpty()) vm.playMixed(tracks, vm.currentShuffleMode())
@@ -1068,6 +1095,10 @@ private fun HomeCardSheet(card: HomeCard, vm: AppViewModel, onDismiss: () -> Uni
             actions = listOf(
                 SheetAction("Play now", Icons.Rounded.PlayArrow) {
                     vm.play(onlineTrack)
+                    onDismiss()
+                },
+                SheetAction("Start song radio", Icons.Rounded.Headphones) {
+                    vm.startSongRadio(onlineTrack)
                     onDismiss()
                 },
                 SheetAction("Download", Icons.Rounded.Download) { vm.downloadOnlineAlbumTrack(onlineTrack) },

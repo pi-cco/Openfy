@@ -1,9 +1,11 @@
 package com.openfy.app.data.metadata
 
 import com.openfy.app.data.model.Track
+import com.openfy.app.data.search.SourceCredits
 import com.openfy.app.data.search.TrackTitleParser
 
 object LibraryMetadataPolicy {
+    private val keptTitleSuffix = Regex(""" \([0-9]+\)$""")
     // Older versions sometimes saved the full label in one field and a credit in the other.
     // A standalone title/artist pair contains no evidence of which way round it belongs.
     fun clean(track: Track): Track {
@@ -19,24 +21,30 @@ object LibraryMetadataPolicy {
 
     fun suggest(saved: Track, results: List<Track>, copies: List<Track> = listOf(saved)): Track? {
         if (saved.id.isBlank()) return null
+        val source = SourceCredits.sourceIdFor(saved.id) ?: saved.id
+        val keptSuffix = if (source != saved.id) keptTitleSuffix.find(saved.title.trim())?.value else null
         val albums = copies.mapNotNull { it.album?.takeUnless { name ->
             name.isBlank() || name.equals("Uncategorized", true)
         } }.distinct()
         return results
-            .filter { it.id == saved.id && it.hasCredits() }
+            .filter { it.id == source && it.hasCredits() }
             .map {
                 val album = it.album?.trim()?.takeUnless { name ->
                     name.isEmpty() || name.equals("Uncategorized", true)
                 }
-                if (album == null && albums.size > 1) return null
                 saved.copy(
-                    title = it.title.trim(),
+                    title = it.title.trim().let { title ->
+                        if (keptSuffix == null || title.endsWith(keptSuffix)) title else title + keptSuffix
+                    },
                     artist = it.artist.trim(),
-                    album = album ?: albums.singleOrNull() ?: saved.album
+                    album = album ?: albums.singleOrNull() ?: saved.album.takeIf { albums.isEmpty() }
                 )
             }
             .distinct().singleOrNull()?.takeIf { proposed ->
-                copies.any { it.title != proposed.title || it.artist != proposed.artist || it.album != proposed.album }
+                copies.any {
+                    it.title != proposed.title || it.artist != proposed.artist ||
+                        (proposed.album != null && it.album != proposed.album)
+                }
             }
     }
 

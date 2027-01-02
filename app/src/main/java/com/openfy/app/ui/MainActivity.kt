@@ -51,12 +51,17 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
@@ -122,6 +127,10 @@ private fun AppShell(onExit: () -> Unit) {
     val vm: AppViewModel = viewModel()
     val backStackEntry by nav.currentBackStackEntryAsState()
     val route = (backStackEntry?.destination?.route ?: "home").substringBefore("/")
+    val section = backStackEntry.appSection()
+    val tabResets = remember { mutableStateMapOf<AppSection, Int>() }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val currentTrack by PlayerController.currentTrack.collectAsState()
     val showLegalNotice by vm.showLegalNotice.collectAsState()
     val showImportSheet by vm.showImportSheet.collectAsState()
@@ -191,7 +200,7 @@ private fun AppShell(onExit: () -> Unit) {
         ) {
             NavHost(
                 navController = nav,
-                startDestination = "home",
+                startDestination = AppSection.HOME.route,
                 modifier = Modifier.fillMaxSize(),
                 enterTransition = {
                     fadeIn(tween(180)) + scaleIn(initialScale = 0.985f, animationSpec = tween(180))
@@ -200,9 +209,11 @@ private fun AppShell(onExit: () -> Unit) {
                 popEnterTransition = { fadeIn(tween(180)) },
                 popExitTransition = { fadeOut(tween(140)) }
             ) {
-                composable("home") { HomeScreen(vm, nav) }
+                composable(AppSection.HOME.route) {
+                    key(tabResets[AppSection.HOME]) { HomeScreen(vm, nav) }
+                }
                 composable(
-                    route = "artist/{artistName}",
+                    route = "artist/{section}/{artistName}",
                     enterTransition = {
                         slideInHorizontally(initialOffsetX = { it / 6 }, animationSpec = tween(240)) + fadeIn(tween(200))
                     },
@@ -212,11 +223,17 @@ private fun AppShell(onExit: () -> Unit) {
                 ) { entry ->
                     ArtistScreen(vm, nav, entry.arguments?.getString("artistName").orEmpty())
                 }
-                composable("search") { SearchScreen(vm, nav) }
-                composable("library") { LibraryScreen(vm, nav) }
-                composable("favourites") { FavouritesScreen(vm, nav, null) }
+                composable(AppSection.SEARCH.route) {
+                    key(tabResets[AppSection.SEARCH]) { SearchScreen(vm, nav) }
+                }
+                composable(AppSection.LIBRARY.route) {
+                    key(tabResets[AppSection.LIBRARY]) { LibraryScreen(vm, nav) }
+                }
+                composable(AppSection.FAVOURITES.route) {
+                    key(tabResets[AppSection.FAVOURITES]) { FavouritesScreen(vm, nav) }
+                }
                 composable(
-                    route = "favourites/{playlistId}",
+                    route = "playlist/{section}/{playlistId}",
                     enterTransition = {
                         slideInHorizontally(initialOffsetX = { it / 6 }, animationSpec = tween(240)) + fadeIn(tween(200))
                     },
@@ -287,7 +304,16 @@ private fun AppShell(onExit: () -> Unit) {
                             Spacer(Modifier.height(4.dp))
                         }
                     }
-                    BottomNav(nav, route, onSearchReselect = { vm.requestSearchFocus() })
+                    BottomNav(section) { target ->
+                        focusManager.clearFocus()
+                        keyboard?.hide()
+                        if (target == AppSection.SEARCH) {
+                            vm.dismissCollection()
+                            vm.setQuery("")
+                        }
+                        tabResets[target] = (tabResets[target] ?: 0) + 1
+                        nav.openSectionRoot(target)
+                    }
                 }
             }
         }
@@ -309,7 +335,7 @@ private fun AppShell(onExit: () -> Unit) {
         onImportExportUris = vm::importLibraryExportUris,
         onOpenPlaylist = { playlistId ->
             vm.closeImportSheet()
-            nav.navigate("favourites/$playlistId")
+            nav.openPlaylist(playlistId)
         },
         onClearState = vm::clearImportState,
         onDismiss = vm::closeImportSheet

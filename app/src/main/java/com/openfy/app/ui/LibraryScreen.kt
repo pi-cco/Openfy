@@ -3,7 +3,6 @@
 package com.openfy.app.ui
 
 import android.content.Context
-import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -54,6 +53,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -502,7 +502,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                             isPlaying = isPlaying,
                             emptyText = "No downloads yet. Search online to save music for offline playback.",
                             emptyActionLabel = "Explore music",
-                            onEmptyAction = { nav.navigate("search") { launchSingleTop = true } },
+                            onEmptyAction = { nav.navigate(AppSection.SEARCH.route) { launchSingleTop = true } },
                             bottomPadding = bottomPadding,
                             onPlay = { list, idx -> vm.playLibrary(list, idx) },
                             onLongPress = { id -> enterSelectionWith(id) },
@@ -516,9 +516,9 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
                             artistArtwork = true,
                             emptyText = "No artists in your library yet.",
                             emptyActionLabel = "Explore music",
-                            onEmptyAction = { nav.navigate("search") { launchSingleTop = true } },
+                            onEmptyAction = { nav.navigate(AppSection.SEARCH.route) { launchSingleTop = true } },
                             bottomPadding = bottomPadding,
-                            onOpen = { if (it.name.isNotBlank()) nav.navigate("artist/${Uri.encode(it.name)}") },
+                            onOpen = { nav.openArtist(it.name) },
                             onLongPress = { ids -> selectionMode = true; vm.addLibrarySelection(ids) },
                             onPlay = { vm.playLibrary(it.tracks) }
                         )
@@ -667,6 +667,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
             artworkUrl = track.thumbnailUrl,
             actions = listOf(
                 SheetAction("Play now", Icons.Rounded.PlayArrow) { vm.playLibrary(listOf(track)) },
+                SheetAction("Start song radio", Icons.Rounded.Headphones) { vm.startSongRadio(track.toTrack()) },
                 SheetAction(
                     if (isFav) "Remove from liked" else "Add to liked",
                     if (isFav) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
@@ -701,7 +702,7 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
             actions = listOf(
                 SheetAction("Play", Icons.Rounded.PlayArrow) { vm.playPlaylist(playlist.id) },
                 SheetAction("Shuffle", Icons.Rounded.Shuffle) { vm.playPlaylist(playlist.id, shuffle = true) },
-                SheetAction("Open playlist", Icons.Rounded.LibraryMusic) { nav.navigate("favourites/${playlist.id}") },
+                SheetAction("Open playlist", Icons.Rounded.LibraryMusic) { nav.openPlaylist(playlist.id) },
                 SheetAction("Delete playlist", Icons.Rounded.Delete, destructive = true) {
                     pendingDeletePlaylist = playlist
                 }
@@ -718,6 +719,10 @@ fun LibraryScreen(vm: AppViewModel, nav: NavController) {
             actions = listOf(
                 SheetAction("Play now", Icons.Rounded.PlayArrow) {
                     vm.play(onlineTrack)
+                    openGroup = null
+                },
+                SheetAction("Start song radio", Icons.Rounded.Headphones) {
+                    vm.startSongRadio(onlineTrack)
                     openGroup = null
                 },
                 SheetAction("Download", Icons.Rounded.Download) { vm.downloadOnlineAlbumTrack(onlineTrack) },
@@ -1560,7 +1565,7 @@ private fun PlaylistList(
                             if (selectionMode) {
                                 if (allSelected) vm.removeLibrarySelection(trackIds) else vm.addLibrarySelection(trackIds)
                             } else {
-                                nav.navigate("favourites/${playlist.id}")
+                                nav.openPlaylist(playlist.id)
                             }
                         },
                         onLongClick = {

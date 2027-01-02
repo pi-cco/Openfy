@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.openfy.app.data.metadata.CreditReview
+import com.openfy.app.data.metadata.SelectedCreditChange
 import com.openfy.app.player.PlayerController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -51,7 +52,8 @@ internal fun MetadataRepairSetting(vm: AppViewModel) {
 private fun CreditReviewDialog(vm: AppViewModel, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     var review by remember { mutableStateOf<CreditReview?>(null) }
-    var selected by remember { mutableStateOf(emptySet<String>()) }
+    var creditIds by remember { mutableStateOf(emptySet<String>()) }
+    var albumIds by remember { mutableStateOf(emptySet<String>()) }
     var status by remember { mutableStateOf("Checking saved songs…") }
     var done by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
@@ -65,7 +67,7 @@ private fun CreditReviewDialog(vm: AppViewModel, close: () -> Unit) {
                 append("Checked ${result.checked} of ${result.total} songs with a source ID. ")
                 if (result.failures > 0) append("${result.failures} lookups failed. ")
                 if (count == 0) append("No verified changes found.")
-                else append("Select changes to apply across downloads, playlists and favourites.")
+                else append("Choose title and artist or album changes separately. The catalog may list another release of the song.")
             }
             review = result
             done = count == 0
@@ -77,6 +79,7 @@ private fun CreditReviewDialog(vm: AppViewModel, close: () -> Unit) {
         }
     }
     val changes = review?.changes.orEmpty()
+    val selected = creditIds + albumIds
     AlertDialog(
         onDismissRequest = { if (!saving) close() },
         containerColor = OpenfyColors.ElevatedSurface,
@@ -85,26 +88,35 @@ private fun CreditReviewDialog(vm: AppViewModel, close: () -> Unit) {
             Column {
                 Text(status, color = OpenfyColors.TextSecondary)
                 if (!done && !saving && changes.isNotEmpty()) {
-                    TextButton(onClick = {
-                        selected = if (selected.size == changes.size) emptySet() else changes.map { it.after.id }.toSet()
-                    }) {
-                        Text(if (selected.size == changes.size) "Clear selection" else "Select all", color = OpenfyColors.BrightHighlight)
+                    if (changes.any { it.creditChanged || it.fillsMissingAlbum }) {
+                        TextButton(onClick = {
+                            creditIds = changes.filter { it.creditChanged }.map { it.after.id }.toSet()
+                            albumIds = albumIds + changes.filter { it.fillsMissingAlbum }.map { it.after.id }
+                        }) {
+                            Text("Select credits and missing albums", color = OpenfyColors.BrightHighlight)
+                        }
+                    }
+                    if (selected.isNotEmpty()) {
+                        TextButton(onClick = { creditIds = emptySet(); albumIds = emptySet() }) {
+                            Text("Clear selection", color = OpenfyColors.BrightHighlight)
+                        }
                     }
                     LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         items(changes, key = { it.after.id }) { change ->
                             val track = change.after
-                            val checked = track.id in selected
-                            Row(Modifier.fillMaxWidth().toggleable(checked) {
-                                selected = if (it) selected + track.id else selected - track.id
-                            }, verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked, onCheckedChange = null)
-                                Column(Modifier.weight(1f)) {
-                                    for (old in change.before) {
-                                        Text(listOfNotNull(old.title, old.artist, old.album).joinToString(" · "),
-                                            style = MaterialTheme.typography.bodySmall, color = OpenfyColors.TextSecondary)
+                            Column {
+                                Text(track.displayTitle, color = OpenfyColors.TextPrimary)
+                                if (change.creditChanged) {
+                                    val old = change.before.map { "${it.title} · ${it.artist}" }.distinct().joinToString("\n")
+                                    RepairChoice("Title and artist", old, "${track.title} · ${track.artist}", track.id in creditIds) {
+                                        creditIds = if (it) creditIds + track.id else creditIds - track.id
                                     }
-                                    Text("→ " + listOfNotNull(track.title, track.artist, track.album).joinToString(" · "),
-                                        color = OpenfyColors.TextPrimary)
+                                }
+                                if (change.albumChanged) {
+                                    val old = change.before.map { it.album ?: "No album" }.distinct().joinToString("\n")
+                                    RepairChoice("Album", old, track.album.orEmpty(), track.id in albumIds) {
+                                        albumIds = if (it) albumIds + track.id else albumIds - track.id
+                                    }
                                 }
                             }
                         }
@@ -119,8 +131,14 @@ private fun CreditReviewDialog(vm: AppViewModel, close: () -> Unit) {
                     status = "Saving changes…"
                     scope.launch {
                         try {
-                            val applied = vm.metadataRepair.apply(changes.filter { it.after.id in selected })
-                            PlayerController.refreshCredits(applied)
+                            val applied = vm.metadataRepair.apply(changes.filter { it.after.id in selected }.map {
+                                SelectedCreditChange(it, it.after.id in creditIds, it.after.id in albumIds)
+                            })
+                            PlayerController.refreshCredits(
+                                applied.map { it.change.after },
+                                applied.filter { it.credits }.map { it.change.after.id }.toSet(),
+                                applied.filter { it.album }.map { it.change.after.id }.toSet()
+                            )
                             status = "Updated ${applied.size} of ${selected.size} selected songs." +
                                 if (applied.size < selected.size) " Songs that changed during review were skipped." else ""
                         } catch (e: CancellationException) {
@@ -139,4 +157,16 @@ private fun CreditReviewDialog(vm: AppViewModel, close: () -> Unit) {
             if (!saving) TextButton(onClick = close) { Text(if (done) "Done" else "Cancel", color = OpenfyColors.TextPrimary) }
         }
     )
+}
+
+@Composable
+private fun RepairChoice(label: String, before: String, after: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(checked, onValueChange = onChecked), verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked, onCheckedChange = null)
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.labelMedium, color = OpenfyColors.TextPrimary)
+            Text(before, style = MaterialTheme.typography.bodySmall, color = OpenfyColors.TextSecondary)
+            Text("→ $after", style = MaterialTheme.typography.bodySmall, color = OpenfyColors.TextPrimary)
+        }
+    }
 }

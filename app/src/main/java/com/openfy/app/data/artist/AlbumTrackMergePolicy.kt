@@ -32,7 +32,7 @@ sealed interface AlbumSheetTrack {
 
 internal object AlbumTrackMergePolicy {
     fun albumKey(artistName: String, albumTitle: String): String =
-        "${normalize(artistName)}|${normalize(albumTitle)}"
+        LibraryGroupingPolicy.albumKey(artistName, albumTitle)
 
     /**
      * Merges downloaded tracks with online catalog tracks for an album.

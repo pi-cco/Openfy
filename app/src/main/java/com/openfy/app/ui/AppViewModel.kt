@@ -29,7 +29,7 @@ import com.openfy.app.data.download.DownloadStoragePolicy
 import com.openfy.app.data.download.StorageOption
 import com.openfy.app.data.importer.DeferredTrackResolutionPolicy
 import com.openfy.app.data.importer.ImportPlaylistUiState
-import com.openfy.app.data.importer.ImportedTrackMatchPolicy
+import com.openfy.app.data.library.LocalTrackMatchPolicy
 import com.openfy.app.data.importer.MigrationProgress
 import com.openfy.app.data.importer.MigrationPromptState
 import com.openfy.app.data.importer.PlaylistImportRepository
@@ -79,6 +79,8 @@ import com.openfy.app.player.PlaybackRequestGate
 import com.openfy.app.player.PlayerController
 import com.openfy.app.player.PlayerRecoveryPolicy
 import com.openfy.app.player.QueueReorderPolicy
+import com.openfy.app.player.SongRadioCandidate
+import com.openfy.app.player.SongRadioPolicy
 import com.openfy.app.player.StreamPreloadPolicy
 import androidx.media3.common.PlaybackException
 import kotlinx.coroutines.CancellationException
@@ -104,6 +106,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -254,8 +257,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _pendingSdMoveCount = MutableStateFlow(0)
     val pendingSdMoveCount: StateFlow<Int> = _pendingSdMoveCount
     private var sdMovePromptDismissed = false
-    private val _searchFocusRequests = MutableStateFlow(0)
-    val searchFocusRequests: StateFlow<Int> = _searchFocusRequests
     private val _browseGenres = MutableStateFlow(
         DiscoveryPolicy.resolveGenres(deezerGenreCache.load()?.second.orEmpty())
     )
@@ -376,6 +377,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     private var radioSession: RadioSession? = null
+    private var songRadioActive = false
 
     private fun trackAlbum(track: Track): String =
         LibraryGroupingPolicy.albumKey(track.artist, track.album)
@@ -614,7 +616,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _showSettings.value = false
         _showLegalNotice.value = true
     }
-    fun requestSearchFocus() { _searchFocusRequests.value = _searchFocusRequests.value + 1 }
 
     fun refreshDiscoveryGenresIfNeeded() {
         if (_offlineOnly.value || isDataSaverActive()) return
@@ -1061,23 +1062,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playRequestJob?.cancel()
         // A single song must not inherit a stale artist/genre radio session.
         radioSession = null
+        songRadioActive = false
         resetGlobalShuffle()
         PlayerController.clearError()
         PlayerController.setResolving(true)
         playRequestJob = viewModelScope.launch {
             try {
-                val path = withContext(Dispatchers.IO) {
-                    track.localPath?.takeIf { File(it).exists() }
-                        ?: dao.find(track.id)?.localPath?.takeIf { File(it).exists() }
-                        ?: findLocalByMetadata(track)?.localPath
-                }
-                if (path != null) {
+                val local = withContext(Dispatchers.IO) { findLocalTrack(track) }
+                val path = local?.localPath
+                if (local != null && path != null) {
                     playbackRequestGate.runIfLatest(request) {
                         recoveryRequestId = request
                         recoveryAttempts = 0
-                        activeOnlineCollectionTracks = collectionTracks
+                        activeOnlineCollectionTracks = collectionTracks.map {
+                            if (it.id == track.id) local else it
+                        }
                         PlayerController.setOnlineCollectionPlayback(collectionTracks.isNotEmpty())
-                        PlayerController.playTracks(listOf(track), mapOf(track.id to path))
+                        PlayerController.playTracks(listOf(local), mapOf(local.id to path))
                     }
                     return@launch
                 }
@@ -1135,14 +1136,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun findLocalByMetadata(track: Track): DownloadedTrackEntity? {
-        val key = ImportedTrackMatchPolicy.normalizeKey(track.displayArtist, track.displayTitle)
-        if (key.isBlank()) return null
-        return dao.allOnce().firstOrNull { entity ->
-            entity.localPath.isNotBlank() &&
-                File(entity.localPath).exists() &&
-                ImportedTrackMatchPolicy.normalizeKey(entity.artist, entity.title) == key
-        }
+    private suspend fun findLocalTrack(track: Track): Track? {
+        val direct = dao.find(track.id)?.takeIf { it.localPath.isNotBlank() && File(it.localPath).isFile }
+        if (direct != null) return direct.toTrack()
+        if (track.localPath?.let { File(it).isFile } == true) return track
+        return LocalTrackMatchPolicy(dao.allOnce().filter { it.localPath.isNotBlank() && File(it.localPath).isFile })
+            .match(track)?.toTrack()
     }
 
     fun playLibrary(tracks: List<DownloadedTrackEntity>, startIndex: Int = 0) {
@@ -1151,6 +1150,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playRequestJob?.cancel()
         playRequestJob = null
         radioSession = null
+        songRadioActive = false
         activeOnlineCollectionTracks = emptyList()
         PlayerController.clearError()
         PlayerController.setResolving(false)
@@ -1163,6 +1163,67 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val start = if (startId == null) 0 else source.indexOfFirst { it.id == startId }.coerceAtLeast(0)
         PlayerController.setShuffle(shuffle)
         PlayerController.playLocal(source, start)
+    }
+
+    fun startSongRadio(seed: Track) {
+        val request = playbackRequestGate.begin()
+        playRequestJob?.cancel()
+        PlayerController.clearError()
+        PlayerController.setResolving(true)
+        playRequestJob = viewModelScope.launch {
+            try {
+                val avoid = recentlyAvoided()
+                val (source, candidates) = withContext(Dispatchers.IO) {
+                    val library = dao.allOnce().map { entry ->
+                        entry.toTrack().let { track ->
+                            if (File(entry.localPath).isFile) track else track.copy(localPath = null)
+                        }
+                    }.associateBy { it.id }
+                    val source = library[seed.id] ?: seed
+                    val neighbors = playlistDao.tracksSharingPlaylist(source.id).groupBy { it.trackId }
+                    val candidates = buildList {
+                        library.values.filter { it.localPath != null }.forEach { track ->
+                            add(SongRadioCandidate(track, neighbors[track.id]?.size ?: 0))
+                        }
+                        if (!_offlineOnly.value && !isDataSaverActive()) {
+                            neighbors.values.filter { library[it.first().trackId]?.localPath == null }.forEach { rows ->
+                                add(SongRadioCandidate(rows.first().toTrack(), rows.size))
+                            }
+                        }
+                    }
+                    source to candidates
+                }
+                val ranked = SongRadioPolicy.rank(source, candidates, avoid)
+                val catalog = if (ranked.size < 12 && !_offlineOnly.value && !isDataSaverActive() &&
+                    hasInternetConnection() && source.artist.isNotBlank() && source.displayArtist != "Unknown artist"
+                ) {
+                    try {
+                        withTimeoutOrNull(5_000) {
+                            searchProvider.search(source.artist, limit = 14)
+                        }.orEmpty()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                } else emptyList()
+                val related = if (catalog.isEmpty()) ranked else {
+                    SongRadioPolicy.rank(source, candidates + catalog.map { SongRadioCandidate(it) }, avoid)
+                }
+                startMixedPlayback(request, listOf(source) + related, shuffle = false, songRadio = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                playbackRequestGate.runIfLatest(request) {
+                    val error = "Could not start song radio."
+                    _message.value = error
+                    _messageIsError.value = true
+                    PlayerController.reportError(error)
+                }
+            } finally {
+                playbackRequestGate.runIfLatest(request) { PlayerController.setResolving(false) }
+            }
+        }
     }
 
     fun playMixed(
@@ -1185,7 +1246,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         shuffle: Boolean,
         startIndex: Int = 0,
         preserveRadio: Boolean = false,
-        preserveShuffleState: Boolean = shuffle
+        preserveShuffleState: Boolean = shuffle,
+        songRadio: Boolean = false
     ) {
         if (tracks.isEmpty()) return
         val source = if (shuffle) shuffledWithoutRepeats(tracks) else tracks
@@ -1193,34 +1255,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         PlayerController.clearError()
         PlayerController.setResolving(true)
         try {
-            val locals = withContext(Dispatchers.IO) { dao.allOnce() }
-            val localById = mutableMapOf<String, String>()
-            val localByKey = mutableMapOf<String, DownloadedTrackEntity>()
-            withContext(Dispatchers.IO) {
-                locals.forEach { entity ->
-                    if (entity.localPath.isNotBlank() && File(entity.localPath).exists()) {
-                        localById[entity.id] = entity.localPath
-                        val key = ImportedTrackMatchPolicy.normalizeKey(entity.artist, entity.title)
-                        if (key.isNotBlank()) localByKey.putIfAbsent(key, entity)
-                    }
-                }
+            val localIndex = withContext(Dispatchers.IO) {
+                LocalTrackMatchPolicy(dao.allOnce().filter { it.localPath.isNotBlank() && File(it.localPath).isFile })
             }
 
             // Fast-path: every track already has a local downloaded file (0 network calls).
-            val allLocalMapped = source.mapNotNull { track ->
-                val directLocal = localById[track.id]
-                if (directLocal != null) {
-                    track.copy(localPath = directLocal) to directLocal
-                } else {
-                    val matched = localByKey[ImportedTrackMatchPolicy.normalizeKey(track.displayArtist, track.displayTitle)]
-                    matched?.let { track.copy(id = it.id, localPath = it.localPath) to it.localPath }
-                }
+            val allLocalMapped = source.mapIndexedNotNull { index, track ->
+                localIndex.match(track)?.let { index to it.toTrack() }
             }
             if (allLocalMapped.size == source.size) {
-                val resolvedTracks = allLocalMapped.map { it.first }
-                val paths = allLocalMapped.associate { it.first.id to it.second }
+                val resolvedTracks = allLocalMapped.map { it.second }
+                val paths = resolvedTracks.associate { it.id to requireNotNull(it.localPath) }
                 playbackRequestGate.runIfLatest(request) {
                     if (!preserveRadio) radioSession = null
+                    songRadioActive = songRadio
+                    if (songRadio) PlayerController.setGlobalShuffle(false)
                     resetGlobalShuffle()
                     activeOnlineCollectionTracks = emptyList()
                     PlayerController.setOnlineCollectionPlayback(false)
@@ -1233,21 +1282,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             if (_offlineOnly.value) {
-                if (allLocalMapped.isEmpty()) {
+                if (allLocalMapped.isEmpty() || (songRadio && allLocalMapped.none { it.first == start })) {
                     playbackRequestGate.runIfLatest(request) {
-                        val err = "These songs are not downloaded."
+                        val err = if (songRadio) "Download the starting song to play its radio offline."
+                        else "These songs are not downloaded."
                         _messageIsError.value = true
                         _message.value = err
                         PlayerController.reportError(err)
                     }
                     return
                 }
-                val startTrackId = source[start].id
-                val resolvedTracks = allLocalMapped.map { it.first }
-                val paths = allLocalMapped.associate { it.first.id to it.second }
-                val localStart = resolvedTracks.indexOfFirst { it.id == startTrackId }.coerceAtLeast(0)
+                val resolvedTracks = allLocalMapped.map { it.second }
+                val paths = resolvedTracks.associate { it.id to requireNotNull(it.localPath) }
+                val localStart = allLocalMapped.indexOfFirst { it.first == start }.coerceAtLeast(0)
                 playbackRequestGate.runIfLatest(request) {
                     if (!preserveRadio) radioSession = null
+                    songRadioActive = songRadio
+                    if (songRadio) PlayerController.setGlobalShuffle(false)
                     resetGlobalShuffle()
                     activeOnlineCollectionTracks = emptyList()
                     PlayerController.setOnlineCollectionPlayback(false)
@@ -1279,13 +1330,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val raw = source[idx]
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
-                            val directLocal = localById[raw.id]
-                            if (directLocal != null) {
-                                return@withPermit Triple(idx, raw.copy(localPath = directLocal), directLocal to (null as String?))
-                            }
-                            val matchedLocal = localByKey[ImportedTrackMatchPolicy.normalizeKey(raw.displayArtist, raw.displayTitle)]
+                            val matchedLocal = localIndex.match(raw)
                             if (matchedLocal != null) {
-                                return@withPermit Triple(idx, raw.copy(id = matchedLocal.id, localPath = matchedLocal.localPath), matchedLocal.localPath to (null as String?))
+                                return@withPermit Triple(idx, matchedLocal.toTrack(), matchedLocal.localPath to (null as String?))
                             }
                             try {
                                 val playable = resolveDeferredTrack(raw) ?: return@withPermit null
@@ -1302,13 +1349,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             playbackRequestGate.runIfLatest(request) {
-                if (resolvedEntries.isEmpty()) {
-                    val err = "Could not play any songs from this list. Check your connection or download them."
+                if (resolvedEntries.isEmpty() || (songRadio && resolvedEntries.none { it.first == start })) {
+                    val err = if (songRadio) "Could not play the starting song for this radio."
+                    else "Could not play any songs from this list. Check your connection or download them."
                     _messageIsError.value = true
                     _message.value = err
                     PlayerController.reportError(err)
                 } else {
                     if (!preserveRadio) radioSession = null
+                    songRadioActive = songRadio
+                    if (songRadio) PlayerController.setGlobalShuffle(false)
                     resetGlobalShuffle()
                     val resolvedTracks = resolvedEntries.map { it.second }
                     val paths = resolvedEntries.associate { it.second.id to it.third.first }
@@ -1318,7 +1368,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val resolvedStart = resolvedEntries.indexOfFirst { it.first == start }.coerceAtLeast(0)
                     val remainingCollection = if (source.size > windowLimit) {
                         val replacementByIdx = resolvedEntries.associate { it.first to it.second }
-                        source.mapIndexed { idx, item -> replacementByIdx[idx] ?: item }
+                        if (songRadio) {
+                            source.mapIndexedNotNull { idx, item ->
+                                replacementByIdx[idx] ?: item.takeIf { idx !in windowedOrder }
+                            }
+                        } else source.mapIndexed { idx, item -> replacementByIdx[idx] ?: item }
                     } else {
                         emptyList()
                     }
@@ -1752,7 +1806,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleGlobalShuffle(force: Boolean? = null) {
         val enabled = force ?: !PlayerController.globalShuffle.value
         PlayerController.setGlobalShuffle(enabled)
-        if (enabled) radioSession = null
+        if (enabled) {
+            radioSession = null
+            songRadioActive = false
+        }
         if (!enabled) {
             resetGlobalShuffle()
             return
@@ -1907,11 +1964,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         track: Track,
         forceRefresh: Boolean = false
     ): Pair<String, String?>? {
-        val local = withContext(Dispatchers.IO) {
-            track.localPath?.takeIf { File(it).exists() }
-                ?: dao.find(track.id)?.localPath?.takeIf { File(it).exists() }
-                ?: findLocalByMetadata(track)?.localPath
-        }
+        val local = withContext(Dispatchers.IO) { findLocalTrack(track)?.localPath }
         if (!local.isNullOrBlank()) return local to null
         if (_offlineOnly.value) return null
         return withContext(Dispatchers.IO) {
@@ -2089,6 +2142,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 )
             ) {
                 performGlobalShuffle(request, current, restart = false, insertNext = true, playInserted = true)
+                return
+            }
+            if (songRadioActive) {
+                val start = activeOnlineCollectionTracks.indexOfFirst { it.id == current.id }
+                if (start < 0) return
+                for (candidate in activeOnlineCollectionTracks.drop(start + 1)) {
+                    val playable = resolveDeferredTrack(candidate) ?: continue
+                    val resolved = resolveTrackStream(playable) ?: continue
+                    playbackRequestGate.runIfLatest(request) {
+                        activeOnlineCollectionTracks = activeOnlineCollectionTracks.map {
+                            if (it.id == candidate.id) playable else it
+                        }
+                        PlayerController.playNext(playable, resolved.first, resolved.second)
+                    }
+                    return
+                }
+                playbackRequestGate.runIfLatest(request) {
+                    // The resolved radio is now entirely in the player queue.
+                    activeOnlineCollectionTracks = emptyList()
+                    PlayerController.setOnlineCollectionPlayback(false)
+                    if (PlayerController.repeat.value) {
+                        PlayerController.queueItems.value.firstOrNull()?.let { PlayerController.playQueuedTrack(it.id) }
+                    }
+                }
                 return
             }
             // Local shuffle is handled by ExoPlayer's shuffled queue; only global shuffle
