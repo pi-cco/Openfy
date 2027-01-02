@@ -2,6 +2,7 @@ package com.openfy.app.data.lyrics
 
 import com.openfy.app.data.model.LyricLine
 import com.openfy.app.data.model.Track
+import com.openfy.app.data.testing.InMemorySharedPreferences
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -52,6 +53,48 @@ class LyricsCacheStoreTest {
         requireNotNull(decoded)
         assertTrue(decoded.missing)
         assertTrue(decoded.data.lines.isEmpty())
+    }
+
+    @Test
+    fun repositoryKeepsPersistedLyricsSeparateForEachSong() = runBlocking {
+        val preferences = InMemorySharedPreferences()
+        val firstTrack = Track(id = "first", title = "First Song", artist = "Artist", durationSeconds = 120)
+        val secondTrack = Track(id = "second", title = "Second Song", artist = "Artist", durationSeconds = 120)
+        val online = LyricsRepository(cacheStore = LyricsCacheStore(preferences)) { request ->
+            val title = request.url.queryParameter("track_name")
+            JSONObject().put("plainLyrics", "Lyrics for $title").toString()
+        }
+
+        assertEquals("Lyrics for First Song", online.fetch(firstTrack).getOrThrow().lines.single().text)
+        assertEquals("Lyrics for Second Song", online.fetch(secondTrack).getOrThrow().lines.single().text)
+
+        val offline = LyricsRepository(cacheStore = LyricsCacheStore(preferences)) {
+            error("network should not be used")
+        }
+        assertEquals(
+            "Lyrics for First Song",
+            offline.fetch(firstTrack, allowNetwork = false).getOrThrow().lines.single().text
+        )
+        assertEquals(
+            "Lyrics for Second Song",
+            offline.fetch(secondTrack, allowNetwork = false).getOrThrow().lines.single().text
+        )
+    }
+
+    @Test
+    fun storeDiscardsLegacySharedEntry() {
+        val preferences = InMemorySharedPreferences()
+        val legacy = LyricsCacheSnapshot(100L, LyricsData(listOf(LyricLine(0L, "Unknown song")), false), false)
+        preferences.edit().putString("", LyricsCacheCodec.encode(legacy)).apply()
+        val store = LyricsCacheStore(preferences)
+        val key = "first song|artist|120"
+        val snapshot = LyricsCacheSnapshot(200L, LyricsData(listOf(LyricLine(0L, "First song")), false), false)
+
+        assertNull(store.load(key))
+        store.save(key, snapshot)
+
+        assertEquals(snapshot, store.load(key))
+        assertNull(preferences.getString("", null))
     }
 
     @Test

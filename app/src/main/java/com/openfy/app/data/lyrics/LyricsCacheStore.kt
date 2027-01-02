@@ -101,6 +101,8 @@ class LyricsCacheStore(private val preferences: SharedPreferences) : LyricsStore
 
         val editor = preferences.edit()
         editor.putString(prefKey, LyricsCacheCodec.encode(snapshot))
+        // The old shared entry has no track identity and cannot be recovered.
+        editor.remove("")
         keysToRemove.forEach { editor.remove(it) }
         editor.putString(INDEX_KEY, indexJson.toString())
         editor.apply()
@@ -146,7 +148,7 @@ class LyricsCacheStore(private val preferences: SharedPreferences) : LyricsStore
         val normalized = key.trim().lowercase(Locale.ROOT).toByteArray(Charsets.UTF_8)
         val digest = MessageDigest.getInstance("SHA-256").digest(normalized)
             .joinToString("") { byte -> "%02x".format(Locale.ROOT, byte) }
-        return ""
+        return "$KEY_PREFIX$digest"
     }
 
     internal companion object {
