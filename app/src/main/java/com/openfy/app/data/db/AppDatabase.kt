@@ -13,9 +13,11 @@ import com.openfy.app.data.model.Track
         SearchHistoryEntity::class,
         FavoriteTrackEntity::class,
         PlaylistEntity::class,
-        PlaylistTrackEntity::class
+        PlaylistTrackEntity::class,
+        LibraryMetadataCheckEntity::class,
+        LibraryMetadataOverrideEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -26,6 +28,19 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun libraryMetadataDao(): LibraryMetadataDao
 
     companion object {
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS library_metadata_checks (" +
+                        "sourceId TEXT NOT NULL PRIMARY KEY, checkedAt INTEGER NOT NULL, recordingId TEXT, " +
+                        "title TEXT, artist TEXT, sourceArtist TEXT, durationMillis INTEGER, album TEXT)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS library_metadata_overrides (trackId TEXT NOT NULL PRIMARY KEY)"
+                )
+            }
+        }
+
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE downloaded_tracks ADD COLUMN genre TEXT NOT NULL DEFAULT 'Uncategorized'")

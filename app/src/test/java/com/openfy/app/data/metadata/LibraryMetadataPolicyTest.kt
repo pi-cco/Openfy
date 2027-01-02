@@ -1,5 +1,6 @@
 package com.openfy.app.data.metadata
 
+import com.openfy.app.data.db.LibraryMetadataCheckEntity
 import com.openfy.app.data.model.Track
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -22,32 +23,57 @@ class LibraryMetadataPolicyTest {
         assertEquals("Unknown artist", LibraryMetadataPolicy.clean(saved.copy(artist = "Release - Topic")).artist)
     }
 
+    private val canonical = CatalogRecording("recording-id", "Home", "Nova", listOf("Nova"), 223_400, false, setOf("Night"))
+    private val check = LibraryMetadataCheckEntity(
+        "video000001", 0, canonical.id, canonical.title, canonical.artist, "Nova", canonical.durationMillis, "Night"
+    )
+
     @Test
-    fun onlineReviewRequiresSameSourceAndPreservesPlaybackFieldsAndMissingAlbum() {
-        val swapped = saved.copy(title = "Nova", artist = "Home")
-        val credit = Track(saved.id, "Home", "Nova")
-        assertNull(LibraryMetadataPolicy.suggest(swapped, listOf(credit.copy(id = "different"))))
-        assertNull(LibraryMetadataPolicy.suggest(swapped, listOf(credit.copy(artist = "Unknown artist"))))
-        assertNull(LibraryMetadataPolicy.suggest(swapped, listOf(credit, credit.copy(artist = "Other"))))
-        assertEquals(saved, LibraryMetadataPolicy.suggest(swapped, listOf(credit)))
-        assertNull(LibraryMetadataPolicy.suggest(saved, listOf(credit)))
-        val otherAlbum = saved.copy(album = "Day")
-        assertEquals(saved, LibraryMetadataPolicy.suggest(saved, listOf(credit), listOf(saved, swapped)))
-        assertNull(LibraryMetadataPolicy.suggest(saved, listOf(credit), listOf(saved, otherAlbum)))
-        assertEquals(
-            saved.copy(album = null),
-            LibraryMetadataPolicy.suggest(swapped, listOf(credit), listOf(swapped, otherAlbum))
-        )
-        assertEquals(otherAlbum, LibraryMetadataPolicy.suggest(saved, listOf(credit.copy(album = "Day"))))
+    fun corroborationRequiresIndependentCreditsAndUniqueCompatibleRecording() {
+        assertEquals(canonical, LibraryMetadataPolicy.corroborate(saved, setOf(223L), listOf(canonical)))
+        val otherRecording = canonical.copy(id = "other", durationMillis = 200_000)
+        assertEquals(canonical, LibraryMetadataPolicy.corroborate(saved, setOf(223L), listOf(canonical, otherRecording)))
+        assertNull(LibraryMetadataPolicy.corroborate(saved, setOf(223L), listOf(canonical, otherRecording.copy(durationMillis = null))))
+        assertNull(LibraryMetadataPolicy.corroborate(saved, setOf(223L), listOf(canonical, canonical.copy(id = "alternate"))))
+        assertNull(LibraryMetadataPolicy.corroborate(saved, emptySet(), listOf(canonical)))
+        assertNull(LibraryMetadataPolicy.corroborate(saved, setOf(223L), listOf(canonical.copy(video = true))))
+        val differentArtist = canonical.copy(artist = "Other", artistNames = listOf("Other"))
+        assertNull(LibraryMetadataPolicy.corroborate(saved, setOf(223L), listOf(differentArtist)))
+        assertNull(LibraryMetadataPolicy.corroborate(saved, setOf(223L), listOf(canonical.copy(title = "Home (Live)"))))
     }
 
     @Test
-    fun keptCopiesUseOriginalSourceCreditsWithoutLosingTheirStorageIdOrNumber() {
-        val copy = saved.copy(id = "video000001#dup_1", title = "Home (2)", artist = "Unknown artist")
-        val verified = Track("video000001", "Home", "Nova", album = "Night")
-        assertEquals(copy.copy(artist = "Nova"), LibraryMetadataPolicy.suggest(copy, listOf(verified)))
-        assertNull(LibraryMetadataPolicy.suggest(copy, listOf(verified.copy(id = "video000002"))))
-        val full = verified.copy(title = "Home (2)")
-        assertEquals(copy.copy(artist = "Nova"), LibraryMetadataPolicy.suggest(copy, listOf(full)))
+    fun fixesKnownSwapsAcrossCopiesAndPreservesAlbumWithoutReleaseEvidence() {
+        val swapped = saved.copy(title = "Nova", artist = "Home", album = "Day")
+        val change = LibraryMetadataPolicy.correction(listOf(saved, swapped), check)
+        assertEquals(VerifiedCreditChange(saved.copy(album = null), changeCredits = true, changeAlbum = false), change)
+        assertEquals(
+            VerifiedCreditChange(saved.copy(album = null), changeCredits = false, changeAlbum = false),
+            LibraryMetadataPolicy.correction(listOf(saved), check)
+        )
+        assertNull(LibraryMetadataPolicy.correction(listOf(swapped, saved.copy(title = "Custom label")), check))
+        assertNull(LibraryMetadataPolicy.correction(listOf(swapped.copy(durationSeconds = 240)), check))
+    }
+
+    @Test
+    fun missingAlbumRequiresAgreementWithTheSourceRelease() {
+        assertEquals("Night", LibraryMetadataPolicy.verifiedAlbum("night", canonical))
+        assertNull(LibraryMetadataPolicy.verifiedAlbum("Another album", canonical))
+        assertNull(LibraryMetadataPolicy.verifiedAlbum(null, canonical))
+        val missing = saved.copy(album = "Unknown album")
+        assertEquals(
+            VerifiedCreditChange(saved.copy(album = null), changeCredits = false, changeAlbum = false),
+            LibraryMetadataPolicy.correction(listOf(saved, missing), check.copy(album = null))
+        )
+        assertEquals(
+            VerifiedCreditChange(saved, changeCredits = false, changeAlbum = true),
+            LibraryMetadataPolicy.correction(listOf(saved, missing), check)
+        )
+    }
+
+    @Test
+    fun keepsNumberedCopyTitleWhenFixingSwappedCredits() {
+        val copy = saved.copy(id = "video000001#dup_1", title = "Nova (2)", artist = "Home")
+        assertEquals("Home (2)", LibraryMetadataPolicy.correction(listOf(copy), check)?.track?.title)
     }
 }

@@ -13,10 +13,10 @@ Openfy is a personal, sideloaded Android music player with **no accounts, no tel
 
 ## Network activity
 
-Openfy only makes network requests for features you invoke:
+Openfy makes network requests for features you use or enable:
 
 - **Search, metadata, genres, artist catalogs, lyrics, and audio resolution** contact public or community third-party endpoints (including public metadata APIs, open extractors, audio mirrors, and optional converter services configured at build time). Those services may see your IP address, query text, and requested URLs, and are governed by their own privacy terms.
-- **Repair song details** sends batches of saved song IDs to the catalog when you choose **Scan**. The scan does not send audio files, local paths or playlist names. You choose which corrections to save.
+- **Automatic song details** is off by default. When enabled, it sends saved source IDs or public source links and may search a public recording catalog by song title and artist while Openfy is open. Duration is compared on-device. Checks send metadata only. Verified corrections are saved on your device.
 - **Playlist / library export imports** use only links or export files you explicitly provide. Openfy never reads private data of other installed apps.
 - **In-app updates** contact GitHub Releases to check for updates and download the APK when you choose to update.
 - **Legal notice** is stored locally; no acceptance is reported anywhere.

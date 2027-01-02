@@ -69,6 +69,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -125,6 +126,11 @@ private fun AppShell(onExit: () -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val vm: AppViewModel = viewModel()
+    LaunchedEffect(lifecycleOwner, vm) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            vm.runAutomaticMetadataRepair()
+        }
+    }
     val backStackEntry by nav.currentBackStackEntryAsState()
     val route = (backStackEntry?.destination?.route ?: "home").substringBefore("/")
     val section = backStackEntry.appSection()

@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -17,6 +18,7 @@ import com.openfy.app.data.artist.ArtistArtworkRepository
 import com.openfy.app.data.artist.DeezerArtistAlbumSource
 import com.openfy.app.data.db.DownloadedTrackEntity
 import com.openfy.app.data.db.FavoriteTrackEntity
+import com.openfy.app.data.db.LibraryMetadataOverrideEntity
 import com.openfy.app.data.db.PlaylistEntity
 import com.openfy.app.data.db.PlaylistSummary
 import com.openfy.app.data.db.PlaylistTrackEntity
@@ -45,6 +47,7 @@ import com.openfy.app.data.lyrics.LyricsRepository
 import com.openfy.app.data.metadata.MetadataEnricher
 import com.openfy.app.data.metadata.LibraryMetadataRepair
 import com.openfy.app.data.metadata.LibraryMetadataPolicy
+import com.openfy.app.data.metadata.MetadataRepairResult
 import com.openfy.app.data.model.inCollection
 import androidx.room.withTransaction
 import com.openfy.app.data.model.CollectionKind
@@ -91,13 +94,17 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -110,6 +117,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Locale
 import java.util.UUID
+
+internal enum class MetadataRepairPause { DISABLED, OFFLINE, LOW_DATA, NO_CONNECTION }
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     data class LibraryGroup(
@@ -143,7 +152,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val favoriteDao = db.favoriteTrackDao()
     private val playlistDao = db.playlistDao()
     private val searchProvider: SearchProvider = InnertubeSearchProvider()
-    internal val metadataRepair = LibraryMetadataRepair(db)
+    private val metadataRepair = LibraryMetadataRepair(db)
     private val artistArtworkRepository = ArtistArtworkRepository(app.filesDir, searchProvider)
     private val artistAlbumCatalogStore = ArtistAlbumCatalogStore(
         app.getSharedPreferences("artist_album_catalog", Context.MODE_PRIVATE)
@@ -291,6 +300,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val duplicateChoice: StateFlow<DuplicateChoice> = _duplicateChoice
     private val _offlineOnly = MutableStateFlow(prefs.getBoolean(KEY_OFFLINE_ONLY, false))
     val offlineOnly: StateFlow<Boolean> = _offlineOnly
+    private val _automaticMetadataRepair = MutableStateFlow(prefs.getBoolean(KEY_AUTOMATIC_METADATA_REPAIR, false))
+    val automaticMetadataRepair: StateFlow<Boolean> = _automaticMetadataRepair
+    private val _metadataRepairResult = MutableStateFlow<MetadataRepairResult?>(null)
+    internal val metadataRepairResult: StateFlow<MetadataRepairResult?> = _metadataRepairResult
+    private val _metadataRepairPause = MutableStateFlow<MetadataRepairPause?>(null)
+    internal val metadataRepairPause: StateFlow<MetadataRepairPause?> = _metadataRepairPause
     private val _librarySortOrder = MutableStateFlow(
         runCatching {
             LibrarySortOrder.valueOf(
@@ -606,6 +621,64 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (value.isBlank()) clearSearchResults()
     }
     fun setShowSettings(show: Boolean) { _showSettings.value = show }
+
+    fun setAutomaticMetadataRepair(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTOMATIC_METADATA_REPAIR, enabled).apply()
+        _automaticMetadataRepair.value = enabled
+        if (!enabled) _metadataRepairResult.value = null
+    }
+
+    internal suspend fun runAutomaticMetadataRepair() {
+        val manager = getApplication<Application>().getSystemService(ConnectivityManager::class.java) ?: return
+        val networkChanges = callbackFlow {
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                    trySend(Unit)
+                }
+
+                override fun onLost(network: Network) {
+                    trySend(Unit)
+                }
+            }
+            manager.registerDefaultNetworkCallback(callback)
+            trySend(Unit)
+            awaitClose { manager.unregisterNetworkCallback(callback) }
+        }
+        combine(_automaticMetadataRepair, _showLegalNotice, _offlineOnly, _dataSaverMode, networkChanges) {
+                enabled, notice, offline, _, _ ->
+            when {
+                !enabled || notice -> MetadataRepairPause.DISABLED
+                offline -> MetadataRepairPause.OFFLINE
+                isDataSaverActive() -> MetadataRepairPause.LOW_DATA
+                !hasInternetConnection() -> MetadataRepairPause.NO_CONNECTION
+                else -> null
+            }
+        }.distinctUntilChanged().collectLatest { pause ->
+            _metadataRepairPause.value = pause
+            if (pause != null) return@collectLatest
+            while (true) {
+                val result = metadataRepair.repair(
+                    canCheck = {
+                        _automaticMetadataRepair.value && !_showLegalNotice.value && !_offlineOnly.value &&
+                            !isDataSaverActive() && hasInternetConnection()
+                    },
+                    onProgress = { _metadataRepairResult.value = it },
+                    onChange = { change ->
+                        PlayerController.refreshCredits(
+                            listOf(change.track),
+                            setOf(change.track.id).takeIf { change.changeCredits }.orEmpty(),
+                            setOf(change.track.id).takeIf { change.changeAlbum }.orEmpty()
+                        )
+                    }
+                )
+                val previous = _metadataRepairResult.value
+                if (previous == null || result.lookedUp || result.updated > 0 || result.total != previous.total) {
+                    _metadataRepairResult.value = result
+                }
+                delay(60_000)
+            }
+        }
+    }
 
     fun acceptLegalNotice() {
         LegalNoticePolicy.accept(legalPrefs)
@@ -2605,8 +2678,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun saveTrackDetails(track: DownloadedTrackEntity) {
         viewModelScope.launch {
             val updated = db.withTransaction {
-                if (dao.find(track.id) == null) return@withTransaction false
-                db.libraryMetadataDao().updateCredit(track.toTrack())
+                val current = dao.find(track.id) ?: return@withTransaction false
+                val metadataDao = db.libraryMetadataDao()
+                if (current.title != track.title || current.artist != track.artist || current.album != track.album) {
+                    metadataDao.protectManualCredits(LibraryMetadataOverrideEntity(track.id))
+                }
+                metadataDao.updateCredit(track.toTrack())
                 dao.setGenre(track.id, track.genre)
                 true
             }
@@ -3074,6 +3151,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         const val KEY_DOWNLOAD_NETWORK_MODE = "download_network_mode"
         const val KEY_DUPLICATE_CHOICE = "duplicate_choice"
         const val KEY_OFFLINE_ONLY = "offline_only"
+        private const val KEY_AUTOMATIC_METADATA_REPAIR = "automatic_metadata_repair"
         const val KEY_LIBRARY_SORT_ORDER = "sort_order"
         const val KEY_IMPORT_TIP_SEEN = "import_tip_seen"
     }
